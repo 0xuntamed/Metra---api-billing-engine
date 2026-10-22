@@ -71,6 +71,46 @@ type Meter struct {
 	CreatedAt     time.Time
 }
 
+type Plan struct {
+	ID        uuid.UUID
+	TenantID  uuid.UUID
+	Key       string
+	Name      string
+	CreatedAt time.Time
+}
+
+type PlanVersion struct {
+	ID            uuid.UUID
+	TenantID      uuid.UUID
+	PlanID        uuid.UUID
+	Version       int32
+	Status        string
+	MinimumCommit *string
+	CreatedAt     time.Time
+	PublishedAt   *time.Time
+}
+
+type PriceComponent struct {
+	ID            uuid.UUID
+	TenantID      uuid.UUID
+	PlanVersionID uuid.UUID
+	Position      int32
+	Name          string
+	MeterID       *uuid.UUID
+	Model         string
+	Config        []byte
+}
+
+type Subscription struct {
+	ID            uuid.UUID
+	TenantID      uuid.UUID
+	CustomerID    uuid.UUID
+	PlanVersionID uuid.UUID
+	StartsAt      time.Time
+	EndsAt        *time.Time
+	CreatedAt     time.Time
+}
+
 type Tenant struct {
 	ID        uuid.UUID
 	Name      string

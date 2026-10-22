@@ -5,6 +5,12 @@ overrides:
     overrides:
       - db_type: uuid
         go_type: github.com/google/uuid.UUID
+      - db_type: uuid
+        nullable: true
+        go_type:
+          import: github.com/google/uuid
+          type: UUID
+          pointer: true
       - db_type: timestamptz
         go_type: time.Time
       - db_type: timestamptz
@@ -53,4 +59,12 @@ sql:
       go:
         package: meterdb
         out: internal/meter/meterdb
+        sql_package: pgx/v5
+  - engine: postgresql
+    schema: migrations
+    queries: internal/plan/queries.sql
+    gen:
+      go:
+        package: plandb
+        out: internal/plan/plandb
         sql_package: pgx/v5

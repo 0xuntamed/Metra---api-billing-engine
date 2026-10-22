@@ -270,11 +270,18 @@ func TestKeysAreUniquePerTenant(t *testing.T) {
 func TestMetersAreImmutable(t *testing.T) {
 	e := newEnv(t)
 	e.create(t, meter.Definition{Key: "calls", EventType: "call", Aggregation: meter.Count})
-	for _, stmt := range []string{`UPDATE meters SET event_type = 'x'`, `DELETE FROM meters`, `TRUNCATE meters`} {
+	for _, stmt := range []string{`UPDATE meters SET event_type = 'x'`, `DELETE FROM meters`} {
 		_, err := e.pool.Exec(context.Background(), stmt)
 		var pgErr *pgconn.PgError
 		if assert.ErrorAs(t, err, &pgErr, stmt) {
 			assert.Equal(t, "23001", pgErr.Code, stmt)
 		}
 	}
+	// TRUNCATE is refused too: by the no-truncate trigger, or first by
+	// Postgres itself, because price_components references meters.
+	_, err := e.pool.Exec(context.Background(), `TRUNCATE meters`)
+	require.Error(t, err)
+	var n int
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT count(*) FROM meters`).Scan(&n))
+	assert.Equal(t, 1, n)
 }
