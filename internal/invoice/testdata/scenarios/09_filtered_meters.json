@@ -1,0 +1,23 @@
+{
+  "description": "Meters with equality and \"in\" filters; an array-valued property never matches",
+  "currency": "USD",
+  "period": "2026-09",
+  "expect_total": 800,
+  "notes": {
+    "large tokens": "1000 + 2000 + 3000 = 6000 x 0.001 = 6.00 (small and array-valued model excluded)",
+    "premium calls": "tier gold or platinum: 4 calls x 0.50 = 2.00 (silver excluded)"
+  },
+  "meters": [
+    {"key": "large_tokens", "event_type": "llm.completion", "aggregation": "sum", "value_property": "tokens", "filters": {"model": "large"}},
+    {"key": "premium_calls", "event_type": "llm.completion", "aggregation": "count", "filters": {"tier": ["gold", "platinum"]}}],
+  "plans": [{"key": "pro", "versions": [{"components": [
+    {"name": "Large-model tokens", "model": "per_unit", "meter": "large_tokens", "unit_price": "0.001"},
+    {"name": "Premium calls", "model": "per_unit", "meter": "premium_calls", "unit_price": "0.50"}]}]}],
+  "subscriptions": [{"plan": "pro", "version": 1, "starts_at": "2026-09-01T00:00:00Z"}],
+  "events": [
+    {"occurred_at": "2026-09-02T00:00:00Z", "properties": {"model": "large", "tokens": 1000, "tier": "gold"}},
+    {"occurred_at": "2026-09-03T00:00:00Z", "properties": {"model": "small", "tokens": 5000, "tier": "gold"}},
+    {"occurred_at": "2026-09-04T00:00:00Z", "properties": {"model": "large", "tokens": 2000, "tier": "silver"}},
+    {"occurred_at": "2026-09-05T00:00:00Z", "properties": {"model": "large", "tokens": 3000, "tier": "platinum"}},
+    {"occurred_at": "2026-09-06T00:00:00Z", "properties": {"model": ["large"], "tokens": 9000, "tier": "gold"}}]
+}

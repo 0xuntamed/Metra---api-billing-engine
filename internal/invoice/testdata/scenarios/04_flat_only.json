@@ -1,0 +1,11 @@
+{
+  "description": "A flat fee and nothing else",
+  "currency": "USD",
+  "period": "2026-09",
+  "expect_total": 4900,
+  "meters": [],
+  "plans": [{"key": "pro", "versions": [{"components": [
+    {"name": "Platform fee", "model": "flat", "amount": "49.00"}]}]}],
+  "subscriptions": [{"plan": "pro", "version": 1, "starts_at": "2026-09-01T00:00:00Z"}],
+  "events": []
+}

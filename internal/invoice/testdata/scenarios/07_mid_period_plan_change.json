@@ -1,0 +1,29 @@
+{
+  "description": "Plan change on Sept 11: two parts (10/30 and 20/30 of September); fees, allowance, and commit prorated, tiers not",
+  "currency": "USD",
+  "period": "2026-09",
+  "expect_total": 9500,
+  "notes": {
+    "part 1 (basic)": "fee 30 x 1/3 = 10.00; allowance 3000 x 1/3 = 1000; 3500 - 1000 = 2500 x 0.01 = 25.00",
+    "part 2 (pro)": "fee 60 x 2/3 = 40.00; tokens 100 x 0.01 + 1000 x 0.001 = 2.00; commit 30 x 2/3 = 20.00, top-up 18.00",
+    "total": "10 + 25 + 40 + 2 + 18 = 95.00"
+  },
+  "meters": [{"key": "tokens", "event_type": "llm.completion", "aggregation": "sum", "value_property": "tokens"}],
+  "plans": [
+    {"key": "basic", "versions": [{"components": [
+      {"name": "Basic fee", "model": "flat", "amount": "30"},
+      {"name": "Tokens", "model": "per_unit", "meter": "tokens", "unit_price": "0.01", "included": "3000"}]}]},
+    {"key": "pro", "versions": [{"minimum_commit": "30", "components": [
+      {"name": "Pro fee", "model": "flat", "amount": "60"},
+      {"name": "Tokens", "model": "graduated", "meter": "tokens", "tiers": [
+        {"up_to": "100", "unit_price": "0.01"},
+        {"up_to": null, "unit_price": "0.001"}]}]}]}],
+  "subscriptions": [
+    {"plan": "basic", "version": 1, "starts_at": "2026-09-01T00:00:00Z", "ends_at": "2026-09-11T00:00:00Z"},
+    {"plan": "pro", "version": 1, "starts_at": "2026-09-11T00:00:00Z"}],
+  "events": [
+    {"occurred_at": "2026-09-02T00:00:00Z", "properties": {"tokens": 1500}},
+    {"occurred_at": "2026-09-10T23:59:59Z", "properties": {"tokens": 2000}},
+    {"occurred_at": "2026-09-11T00:00:00Z", "properties": {"tokens": 600}},
+    {"occurred_at": "2026-09-29T00:00:00Z", "properties": {"tokens": 500}}]
+}

@@ -1,0 +1,43 @@
+{
+  "currency": "USD",
+  "customer_id": "cus_1",
+  "cutoff_at": "<cutoff>",
+  "lines": [
+    {
+      "amount": 100,
+      "component_id": "<id-1>",
+      "description": "Tokens",
+      "kind": "usage",
+      "lineage": {
+        "customer_id": "cus_1",
+        "cutoff_at": "<cutoff>",
+        "from": "2026-09-01T00:00:00.000000Z",
+        "meter": {
+          "aggregation": "sum",
+          "event_type": "llm.completion",
+          "filters": {},
+          "id": "<id-2>",
+          "key": "tokens",
+          "value_property": "tokens"
+        },
+        "to": "2026-10-01T00:00:00.000000Z"
+      },
+      "meter_key": "tokens",
+      "part_end": "2026-10-01T00:00:00.000000Z",
+      "part_start": "2026-09-01T00:00:00.000000Z",
+      "plan_version_id": "<id-3>",
+      "prior_quantity": null,
+      "quantity": "100"
+    }
+  ],
+  "parts": [
+    {
+      "end": "2026-10-01T00:00:00.000000Z",
+      "plan_version_id": "<id-3>",
+      "start": "2026-09-01T00:00:00.000000Z"
+    }
+  ],
+  "period_end": "2026-10-01T00:00:00.000000Z",
+  "period_start": "2026-09-01T00:00:00.000000Z",
+  "total": 100
+}

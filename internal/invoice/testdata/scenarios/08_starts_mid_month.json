@@ -1,0 +1,15 @@
+{
+  "description": "Subscription starts Sept 21: only that part is billed, fee prorated",
+  "currency": "USD",
+  "period": "2026-09",
+  "expect_total": 1700,
+  "notes": {"math": "fee 30 x 10/30 = 10.00; tokens before Sept 21 are not billed; 700 x 0.01 = 7.00"},
+  "meters": [{"key": "tokens", "event_type": "llm.completion", "aggregation": "sum", "value_property": "tokens"}],
+  "plans": [{"key": "pro", "versions": [{"components": [
+    {"name": "Platform fee", "model": "flat", "amount": "30"},
+    {"name": "Tokens", "model": "per_unit", "meter": "tokens", "unit_price": "0.01"}]}]}],
+  "subscriptions": [{"plan": "pro", "version": 1, "starts_at": "2026-09-21T00:00:00Z"}],
+  "events": [
+    {"occurred_at": "2026-09-10T00:00:00Z", "properties": {"tokens": 500}},
+    {"occurred_at": "2026-09-25T00:00:00Z", "properties": {"tokens": 700}}]
+}

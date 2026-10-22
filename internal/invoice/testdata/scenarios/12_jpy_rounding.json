@@ -1,0 +1,13 @@
+{
+  "description": "A zero-decimal currency: amounts round half to even to whole yen",
+  "currency": "JPY",
+  "period": "2026-09",
+  "expect_total": 1002,
+  "notes": {"fee": "1000.5 -> 1000 (half to even)", "calls": "3 x 0.5 = 1.5 -> 2 (half to even)"},
+  "meters": [{"key": "calls", "event_type": "llm.completion", "aggregation": "count"}],
+  "plans": [{"key": "pro", "versions": [{"components": [
+    {"name": "Platform fee", "model": "flat", "amount": "1000.5"},
+    {"name": "Calls", "model": "per_unit", "meter": "calls", "unit_price": "0.5"}]}]}],
+  "subscriptions": [{"plan": "pro", "version": 1, "starts_at": "2026-09-01T00:00:00Z"}],
+  "events": [{"occurred_at": "2026-09-05T00:00:00Z", "properties": {}, "repeat": 3}]
+}

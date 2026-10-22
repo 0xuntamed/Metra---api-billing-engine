@@ -1,0 +1,78 @@
+{
+  "currency": "USD",
+  "customer_id": "cus_1",
+  "cutoff_at": "<cutoff>",
+  "lines": [
+    {
+      "amount": 600,
+      "component_id": "<id-1>",
+      "description": "Large-model tokens",
+      "kind": "usage",
+      "lineage": {
+        "customer_id": "cus_1",
+        "cutoff_at": "<cutoff>",
+        "from": "2026-09-01T00:00:00.000000Z",
+        "meter": {
+          "aggregation": "sum",
+          "event_type": "llm.completion",
+          "filters": {
+            "model": [
+              "large"
+            ]
+          },
+          "id": "<id-2>",
+          "key": "large_tokens",
+          "value_property": "tokens"
+        },
+        "to": "2026-10-01T00:00:00.000000Z"
+      },
+      "meter_key": "large_tokens",
+      "part_end": "2026-10-01T00:00:00.000000Z",
+      "part_start": "2026-09-01T00:00:00.000000Z",
+      "plan_version_id": "<id-3>",
+      "prior_quantity": null,
+      "quantity": "6000"
+    },
+    {
+      "amount": 200,
+      "component_id": "<id-4>",
+      "description": "Premium calls",
+      "kind": "usage",
+      "lineage": {
+        "customer_id": "cus_1",
+        "cutoff_at": "<cutoff>",
+        "from": "2026-09-01T00:00:00.000000Z",
+        "meter": {
+          "aggregation": "count",
+          "event_type": "llm.completion",
+          "filters": {
+            "tier": [
+              "gold",
+              "platinum"
+            ]
+          },
+          "id": "<id-5>",
+          "key": "premium_calls",
+          "value_property": null
+        },
+        "to": "2026-10-01T00:00:00.000000Z"
+      },
+      "meter_key": "premium_calls",
+      "part_end": "2026-10-01T00:00:00.000000Z",
+      "part_start": "2026-09-01T00:00:00.000000Z",
+      "plan_version_id": "<id-3>",
+      "prior_quantity": null,
+      "quantity": "4"
+    }
+  ],
+  "parts": [
+    {
+      "end": "2026-10-01T00:00:00.000000Z",
+      "plan_version_id": "<id-3>",
+      "start": "2026-09-01T00:00:00.000000Z"
+    }
+  ],
+  "period_end": "2026-10-01T00:00:00.000000Z",
+  "period_start": "2026-09-01T00:00:00.000000Z",
+  "total": 800
+}

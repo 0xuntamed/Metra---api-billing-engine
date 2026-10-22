@@ -1,0 +1,25 @@
+{
+  "description": "max and unique_count meters, with missing and invalid values ignored",
+  "currency": "USD",
+  "period": "2026-09",
+  "expect_total": 2900,
+  "notes": {
+    "peak": "max of the numeric tokens (100, 900, 300, 50, 10) = 900 x 0.01 = 9.00",
+    "users": "distinct valid users u1, u2, u3, u4 = 4 x 5.00 = 20.00 (missing and object values ignored)"
+  },
+  "meters": [
+    {"key": "peak", "event_type": "llm.completion", "aggregation": "max", "value_property": "tokens"},
+    {"key": "users", "event_type": "llm.completion", "aggregation": "unique_count", "value_property": "user"}],
+  "plans": [{"key": "pro", "versions": [{"components": [
+    {"name": "Peak tokens", "model": "per_unit", "meter": "peak", "unit_price": "0.01"},
+    {"name": "Active users", "model": "per_unit", "meter": "users", "unit_price": "5"}]}]}],
+  "subscriptions": [{"plan": "pro", "version": 1, "starts_at": "2026-09-01T00:00:00Z"}],
+  "events": [
+    {"occurred_at": "2026-09-02T00:00:00Z", "properties": {"tokens": 100, "user": "u1"}},
+    {"occurred_at": "2026-09-03T00:00:00Z", "properties": {"tokens": 900, "user": "u2"}},
+    {"occurred_at": "2026-09-04T00:00:00Z", "properties": {"tokens": 300, "user": "u1"}},
+    {"occurred_at": "2026-09-05T00:00:00Z", "properties": {"user": "u3"}},
+    {"occurred_at": "2026-09-06T00:00:00Z", "properties": {"tokens": "x", "user": "u4"}},
+    {"occurred_at": "2026-09-07T00:00:00Z", "properties": {"tokens": 50}},
+    {"occurred_at": "2026-09-08T00:00:00Z", "properties": {"tokens": 10, "user": {"a": 1}}}]
+}

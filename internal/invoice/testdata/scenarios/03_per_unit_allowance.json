@@ -1,0 +1,12 @@
+{
+  "description": "Per-unit price with a free allowance",
+  "currency": "USD",
+  "period": "2026-09",
+  "expect_total": 300,
+  "notes": {"math": "2,500 units - 1,000 free = 1,500 x 0.002 = 3.00"},
+  "meters": [{"key": "units", "event_type": "llm.completion", "aggregation": "sum", "value_property": "units"}],
+  "plans": [{"key": "pro", "versions": [{"components": [
+    {"name": "Units", "model": "per_unit", "meter": "units", "unit_price": "0.002", "included": "1000"}]}]}],
+  "subscriptions": [{"plan": "pro", "version": 1, "starts_at": "2026-09-01T00:00:00Z"}],
+  "events": [{"occurred_at": "2026-09-02T00:00:00Z", "properties": {"units": 500}, "repeat": 5}]
+}

@@ -1,0 +1,13 @@
+{
+  "description": "Usage above the minimum commit: no top-up",
+  "currency": "USD",
+  "period": "2026-09",
+  "expect_total": 19900,
+  "notes": {"math": "fee 49.00 + 150 calls x 1.00 = 150.00, above the 100.00 commit"},
+  "meters": [{"key": "calls", "event_type": "llm.completion", "aggregation": "count"}],
+  "plans": [{"key": "pro", "versions": [{"minimum_commit": "100", "components": [
+    {"name": "Platform fee", "model": "flat", "amount": "49"},
+    {"name": "Calls", "model": "per_unit", "meter": "calls", "unit_price": "1"}]}]}],
+  "subscriptions": [{"plan": "pro", "version": 1, "starts_at": "2026-09-01T00:00:00Z"}],
+  "events": [{"occurred_at": "2026-09-05T00:00:00Z", "properties": {}, "repeat": 150}]
+}

@@ -47,7 +47,7 @@ func sampleDoc() invoice.Doc {
 func TestCanonicalIgnoresLineOrder(t *testing.T) {
 	want, wantHash, err := invoice.Canonical(sampleDoc())
 	require.NoError(t, err)
-	rng := rand.New(rand.NewPCG(1, 2))
+	rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // a seeded shuffle for the test, not security
 	for range 50 {
 		doc := sampleDoc()
 		rng.Shuffle(len(doc.Lines), func(i, j int) { doc.Lines[i], doc.Lines[j] = doc.Lines[j], doc.Lines[i] })

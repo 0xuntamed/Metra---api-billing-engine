@@ -1,0 +1,18 @@
+{
+  "description": "Section 8.4: 9M tokens, 1M free, volume tiers",
+  "currency": "USD",
+  "period": "2026-09",
+  "expect_total": 1200000,
+  "notes": {"math": "billable 8,000,000 falls in tier 2: 8,000,000 x 0.0015 = 12,000.00"},
+  "meters": [{"key": "tokens", "event_type": "llm.completion", "aggregation": "sum", "value_property": "tokens"}],
+  "plans": [{"key": "pro", "versions": [{"components": [
+    {"name": "Tokens", "model": "volume", "meter": "tokens", "included": "1000000", "tiers": [
+      {"up_to": "5000000", "unit_price": "0.0020"},
+      {"up_to": "20000000", "unit_price": "0.0015"},
+      {"up_to": null, "unit_price": "0.0010"}]}]}]}],
+  "subscriptions": [{"plan": "pro", "version": 1, "starts_at": "2026-09-01T00:00:00Z"}],
+  "events": [
+    {"occurred_at": "2026-09-03T10:00:00Z", "properties": {"tokens": 4000000}},
+    {"occurred_at": "2026-09-12T10:00:00Z", "properties": {"tokens": 3000000}},
+    {"occurred_at": "2026-09-28T10:00:00Z", "properties": {"tokens": 2000000}}]
+}

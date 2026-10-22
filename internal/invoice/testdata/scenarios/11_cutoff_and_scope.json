@@ -1,0 +1,20 @@
+{
+  "description": "Only the customer's events inside the period and ingested by the cutoff count",
+  "currency": "USD",
+  "period": "2026-09",
+  "expect_total": 100,
+  "notes": {
+    "math": "only the Sept 5 event for cus_1 counts: 100 x 0.01 = 1.00",
+    "excluded": "Aug 31 23:59:59 (before the period), Oct 1 00:00 (period end is exclusive), cus_2, and the late event ingested after the cutoff"
+  },
+  "meters": [{"key": "tokens", "event_type": "llm.completion", "aggregation": "sum", "value_property": "tokens"}],
+  "plans": [{"key": "pro", "versions": [{"components": [
+    {"name": "Tokens", "model": "per_unit", "meter": "tokens", "unit_price": "0.01"}]}]}],
+  "subscriptions": [{"plan": "pro", "version": 1, "starts_at": "2026-08-01T00:00:00Z"}],
+  "events": [
+    {"occurred_at": "2026-09-05T00:00:00Z", "properties": {"tokens": 100}},
+    {"occurred_at": "2026-08-31T23:59:59Z", "properties": {"tokens": 1000}},
+    {"occurred_at": "2026-10-01T00:00:00Z", "properties": {"tokens": 1000}},
+    {"customer_id": "cus_2", "occurred_at": "2026-09-05T00:00:00Z", "properties": {"tokens": 1000}}],
+  "late_events": [{"occurred_at": "2026-09-06T00:00:00Z", "properties": {"tokens": 1000}}]
+}

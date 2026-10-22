@@ -1,0 +1,18 @@
+{
+  "description": "No usage at all: usage lines at zero, the flat fee only",
+  "currency": "USD",
+  "period": "2026-09",
+  "expect_total": 1000,
+  "meters": [
+    {"key": "tokens", "event_type": "llm.completion", "aggregation": "sum", "value_property": "tokens"},
+    {"key": "calls", "event_type": "llm.completion", "aggregation": "count"}],
+  "plans": [{"key": "pro", "versions": [{"components": [
+    {"name": "Platform fee", "model": "flat", "amount": "10"},
+    {"name": "Tokens", "model": "graduated", "meter": "tokens", "included": "1000000", "tiers": [
+      {"up_to": "5000000", "unit_price": "0.0020"},
+      {"up_to": "20000000", "unit_price": "0.0015"},
+      {"up_to": null, "unit_price": "0.0010"}]},
+    {"name": "Calls", "model": "per_unit", "meter": "calls", "unit_price": "0.01"}]}]}],
+  "subscriptions": [{"plan": "pro", "version": 1, "starts_at": "2026-09-01T00:00:00Z"}],
+  "events": []
+}
