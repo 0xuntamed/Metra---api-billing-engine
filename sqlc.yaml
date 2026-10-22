@@ -1,4 +1,26 @@
 version: "2"
+
+overrides:
+  go:
+    overrides:
+      - db_type: uuid
+        go_type: github.com/google/uuid.UUID
+      - db_type: timestamptz
+        go_type: time.Time
+      - db_type: timestamptz
+        nullable: true
+        go_type:
+          import: time
+          type: Time
+          pointer: true
+      - db_type: pg_catalog.numeric
+        go_type: github.com/shopspring/decimal.Decimal
+      - db_type: text
+        nullable: true
+        go_type:
+          type: string
+          pointer: true
+
 sql:
   - engine: postgresql
     schema: migrations
@@ -8,14 +30,27 @@ sql:
         package: authdb
         out: internal/auth/authdb
         sql_package: pgx/v5
-        overrides:
-          - db_type: uuid
-            go_type: github.com/google/uuid.UUID
-          - db_type: timestamptz
-            go_type: time.Time
-          - db_type: timestamptz
-            nullable: true
-            go_type:
-              import: time
-              type: Time
-              pointer: true
+  - engine: postgresql
+    schema: migrations
+    queries: internal/customer/queries.sql
+    gen:
+      go:
+        package: customerdb
+        out: internal/customer/customerdb
+        sql_package: pgx/v5
+  - engine: postgresql
+    schema: migrations
+    queries: internal/ingest/queries.sql
+    gen:
+      go:
+        package: ingestdb
+        out: internal/ingest/ingestdb
+        sql_package: pgx/v5
+  - engine: postgresql
+    schema: migrations
+    queries: internal/meter/queries.sql
+    gen:
+      go:
+        package: meterdb
+        out: internal/meter/meterdb
+        sql_package: pgx/v5

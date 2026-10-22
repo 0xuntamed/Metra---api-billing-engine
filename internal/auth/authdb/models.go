@@ -20,6 +20,57 @@ type ApiKey struct {
 	RevokedAt *time.Time
 }
 
+type Customer struct {
+	ID         uuid.UUID
+	TenantID   uuid.UUID
+	ExternalID string
+	Name       string
+	CreatedAt  time.Time
+}
+
+type Event struct {
+	ID                 uuid.UUID
+	TenantID           uuid.UUID
+	EventID            string
+	CustomerExternalID string
+	EventType          string
+	OccurredAt         time.Time
+	IngestedAt         time.Time
+	Properties         []byte
+	PayloadHash        []byte
+}
+
+type EventKey struct {
+	TenantID    uuid.UUID
+	EventID     string
+	EventUuid   uuid.UUID
+	OccurredAt  time.Time
+	PayloadHash []byte
+}
+
+type EventsDefault struct {
+	ID                 uuid.UUID
+	TenantID           uuid.UUID
+	EventID            string
+	CustomerExternalID string
+	EventType          string
+	OccurredAt         time.Time
+	IngestedAt         time.Time
+	Properties         []byte
+	PayloadHash        []byte
+}
+
+type Meter struct {
+	ID            uuid.UUID
+	TenantID      uuid.UUID
+	Key           string
+	EventType     string
+	Aggregation   string
+	ValueProperty *string
+	Filters       []byte
+	CreatedAt     time.Time
+}
+
 type Tenant struct {
 	ID        uuid.UUID
 	Name      string
