@@ -10,6 +10,7 @@ import (
 
 	"github.com/untamedbilal/metra/internal/auth"
 	"github.com/untamedbilal/metra/internal/customer"
+	"github.com/untamedbilal/metra/internal/invoice"
 	"github.com/untamedbilal/metra/internal/meter"
 	"github.com/untamedbilal/metra/internal/plan"
 	"github.com/untamedbilal/metra/internal/platform/validate"
@@ -68,9 +69,14 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, log *slog.Logger,
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, vErr.Error(), map[string]any{"field": vErr.Field})
 	case errors.Is(err, auth.ErrNotFound), errors.Is(err, customer.ErrNotFound), errors.Is(err, meter.ErrNotFound):
 		notFound(w, r)
-	case errors.Is(err, plan.ErrNotFound):
+	case errors.Is(err, plan.ErrNotFound), errors.Is(err, invoice.ErrNotFound):
 		// The message names what is missing: customer, plan, or version.
 		writeError(w, http.StatusNotFound, codeNotFound, err.Error(), nil)
+	case invoiceConflictCode(err) != "":
+		writeError(w, http.StatusConflict, invoiceConflictCode(err), err.Error(), nil)
+	case errors.Is(err, invoice.ErrLineageMismatch):
+		// The service has logged the alert (FR-EXP-03).
+		writeError(w, http.StatusInternalServerError, "lineage_mismatch", err.Error(), nil)
 	case errors.Is(err, customer.ErrExists), errors.Is(err, meter.ErrExists), errors.Is(err, plan.ErrExists),
 		errors.Is(err, plan.ErrDraft), errors.Is(err, plan.ErrOverlap), errors.Is(err, plan.ErrEnded):
 		writeError(w, http.StatusConflict, codeConflict, err.Error(), nil)
@@ -106,4 +112,21 @@ func writeBodyError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeError(w, http.StatusBadRequest, codeInvalidRequest, err.Error(), nil)
+}
+
+// invoiceConflictCode names the invoice state conflicts, so clients can tell
+// them apart without parsing messages.
+func invoiceConflictCode(err error) string {
+	for code, target := range map[string]error{
+		"period_finalized": invoice.ErrPeriodFinalized,
+		"not_eligible":     invoice.ErrNotEligible,
+		"hash_mismatch":    invoice.ErrHashMismatch,
+		"draft_stale":      invoice.ErrDraftStale,
+		"not_finalized":    invoice.ErrNotFinalized,
+	} {
+		if errors.Is(err, target) {
+			return code
+		}
+	}
+	return ""
 }

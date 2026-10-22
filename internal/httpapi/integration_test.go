@@ -19,6 +19,7 @@ import (
 	"github.com/untamedbilal/metra/internal/auth"
 	"github.com/untamedbilal/metra/internal/customer"
 	"github.com/untamedbilal/metra/internal/ingest"
+	"github.com/untamedbilal/metra/internal/invoice"
 	"github.com/untamedbilal/metra/internal/meter"
 	"github.com/untamedbilal/metra/internal/plan"
 	"github.com/untamedbilal/metra/internal/platform/logging"
@@ -67,7 +68,9 @@ func newAPI(t *testing.T) *api {
 		Meters:    meter.NewService(pool),
 		Events:    ingest.NewService(pool, ingest.Options{}),
 		Plans:     plan.NewService(pool),
-		DB:        pool,
+		// Tests bill events right after sending them: no settle delay.
+		Invoices: invoice.NewService(pool, invoice.Options{SettleDelay: time.Microsecond}),
+		DB:       pool,
 	}))
 	t.Cleanup(srv.Close)
 	return &api{srv: srv, svc: svc, logs: logs}
