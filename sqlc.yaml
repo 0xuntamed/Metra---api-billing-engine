@@ -21,6 +21,12 @@ overrides:
           pointer: true
       - db_type: pg_catalog.numeric
         go_type: github.com/shopspring/decimal.Decimal
+      - db_type: pg_catalog.numeric
+        nullable: true
+        go_type:
+          import: github.com/shopspring/decimal
+          type: Decimal
+          pointer: true
       - db_type: text
         nullable: true
         go_type:
@@ -67,4 +73,12 @@ sql:
       go:
         package: plandb
         out: internal/plan/plandb
+        sql_package: pgx/v5
+  - engine: postgresql
+    schema: migrations
+    queries: internal/invoice/queries.sql
+    gen:
+      go:
+        package: invoicedb
+        out: internal/invoice/invoicedb
         sql_package: pgx/v5

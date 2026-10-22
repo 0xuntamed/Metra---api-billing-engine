@@ -1,0 +1,269 @@
+package invoice
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/untamedbilal/metra/internal/canonjson"
+	"github.com/untamedbilal/metra/internal/customer"
+	"github.com/untamedbilal/metra/internal/ingest"
+	"github.com/untamedbilal/metra/internal/invoice/invoicedb"
+	"github.com/untamedbilal/metra/internal/platform/validate"
+)
+
+// errAlreadyFinal ends a finalize transaction that lost a race: the
+// invoice is already finalized, which Finalize reports as success.
+var errAlreadyFinal = errors.New("invoice: already finalized")
+
+// Draft computes the customer's invoice for a period and stores it as the
+// period's draft, replacing an earlier draft (FR-INV-02). cutoff nil means
+// database now minus the settle delay (TL-4). A draft never touches billing
+// state: it claims nothing and can be recomputed at any time.
+func (s *Service) Draft(ctx context.Context, tenantID uuid.UUID, customerExternalID string, period ingest.Month, cutoff *time.Time) (Invoice, error) {
+	cust, cur, err := s.customerAndCurrency(ctx, tenantID, customerExternalID)
+	if err != nil {
+		return Invoice{}, err
+	}
+	var c time.Time
+	if cutoff != nil {
+		c = cutoff.UTC().Truncate(time.Microsecond)
+	} else if c, err = s.cutoffNow(ctx); err != nil {
+		return Invoice{}, err
+	}
+	comp, err := s.compute(ctx, tenantID, cust, cur, period, c)
+	if err != nil {
+		return Invoice{}, err
+	}
+
+	var id uuid.UUID
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		if err := lockPeriod(ctx, q, tenantID, cust.ID, period); err != nil {
+			return err
+		}
+		if _, err := q.GetLiveInvoiceID(ctx, invoicedb.GetLiveInvoiceIDParams{
+			TenantID: tenantID, CustomerID: cust.ID, PeriodStart: period.Time(),
+		}); err == nil {
+			return ErrPeriodFinalized
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("check live invoice: %w", err)
+		}
+		newID, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
+		id, err = q.UpsertDraft(ctx, invoicedb.UpsertDraftParams{
+			ID: newID, TenantID: tenantID, CustomerID: cust.ID,
+			PeriodStart: period.Time(), PeriodEnd: period.Add(1).Time(),
+			Currency: cur.Code, CutoffAt: c, TotalMinor: comp.total,
+			ContentHash: comp.hash, Canonical: string(comp.canonical),
+		})
+		if err != nil {
+			return fmt.Errorf("store draft: %w", err)
+		}
+		return replaceLines(ctx, q, tenantID, id, comp.lines)
+	})
+	if err != nil {
+		return Invoice{}, err
+	}
+	return s.Get(ctx, tenantID, id)
+}
+
+// Finalize freezes a draft (FR-INV-03). It recomputes the invoice at
+// cutoff = database now - settle delay (TL-4), claims the period
+// (FR-INV-11), and stores lines, total, canonical JSON, and hash for good.
+// Finalizing a finalized invoice returns it unchanged (FR-INV-06).
+//
+// With expectedHash set, the finalize is pinned to a reviewed draft: it
+// recomputes at that draft's cutoff and succeeds only if the result has
+// exactly that hash, so what was reviewed is what is finalized. The draft
+// must have been computed after the watermark.
+func (s *Service) Finalize(ctx context.Context, tenantID, id uuid.UUID, expectedHash string) (Invoice, error) {
+	inv, err := s.Get(ctx, tenantID, id)
+	if err != nil {
+		return Invoice{}, err
+	}
+	if inv.Status == StatusFinalized {
+		if expectedHash != "" && expectedHash != inv.ContentHash {
+			return Invoice{}, ErrHashMismatch
+		}
+		return inv, nil
+	}
+	watermark := inv.PeriodEnd.Add(s.grace)
+	if s.now().Before(watermark) {
+		return Invoice{}, ErrNotEligible
+	}
+
+	var cutoff time.Time
+	if expectedHash != "" {
+		if inv.CutoffAt.Before(watermark) {
+			return Invoice{}, ErrDraftStale
+		}
+		if expectedHash != inv.ContentHash {
+			return Invoice{}, ErrHashMismatch
+		}
+		cutoff = inv.CutoffAt
+	} else if cutoff, err = s.cutoffNow(ctx); err != nil {
+		return Invoice{}, err
+	}
+
+	cust := customer.Customer{ID: inv.CustomerID, ExternalID: inv.CustomerExternalID}
+	_, cur, err := s.customerAndCurrency(ctx, tenantID, inv.CustomerExternalID)
+	if err != nil {
+		return Invoice{}, err
+	}
+	period := ingest.MonthOf(inv.PeriodStart)
+	comp, err := s.compute(ctx, tenantID, cust, cur, period, cutoff)
+	if err != nil {
+		return Invoice{}, err
+	}
+	if expectedHash != "" && comp.hash != expectedHash {
+		return Invoice{}, ErrHashMismatch
+	}
+
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		if err := lockPeriod(ctx, q, tenantID, inv.CustomerID, period); err != nil {
+			return err
+		}
+		row, err := q.LockInvoice(ctx, invoicedb.LockInvoiceParams{TenantID: tenantID, ID: id})
+		if err != nil {
+			return fmt.Errorf("lock invoice: %w", err)
+		}
+		if row.Status == StatusFinalized {
+			return errAlreadyFinal
+		}
+		claimed, err := q.ClaimPeriod(ctx, invoicedb.ClaimPeriodParams{
+			TenantID: tenantID, CustomerID: inv.CustomerID, PeriodStart: inv.PeriodStart, InvoiceID: id,
+		})
+		if err != nil {
+			return fmt.Errorf("claim period: %w", err)
+		}
+		if claimed == 0 {
+			return ErrPeriodFinalized
+		}
+		if err := replaceLines(ctx, q, tenantID, id, comp.lines); err != nil {
+			return err
+		}
+		now, err := q.DBNow(ctx)
+		if err != nil {
+			return err
+		}
+		return q.FinalizeInvoice(ctx, invoicedb.FinalizeInvoiceParams{
+			TenantID: tenantID, ID: id, FinalizedAt: &now, CutoffAt: cutoff,
+			TotalMinor: comp.total, ContentHash: comp.hash, Canonical: string(comp.canonical),
+		})
+	})
+	if err != nil && !errors.Is(err, errAlreadyFinal) {
+		return Invoice{}, err
+	}
+	return s.Get(ctx, tenantID, id)
+}
+
+// Void voids a finalized invoice (FR-INV-05). It adds a reversing record and
+// releases the period's claim, so a replacement can be finalized
+// (FR-INV-11). The invoice itself never changes. Voiding twice keeps the
+// first record.
+func (s *Service) Void(ctx context.Context, tenantID, id uuid.UUID, reason string) (Invoice, error) {
+	if err := validate.Text("reason", reason, 500); err != nil {
+		return Invoice{}, err
+	}
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		row, err := q.LockInvoice(ctx, invoicedb.LockInvoiceParams{TenantID: tenantID, ID: id})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("lock invoice: %w", err)
+		}
+		if row.Status != StatusFinalized {
+			return ErrNotFinalized
+		}
+		voidedAt, err := q.DBNow(ctx)
+		if err != nil {
+			return err
+		}
+		voidedAt = voidedAt.UTC().Truncate(time.Microsecond)
+		record, err := canonjson.Marshal(map[string]any{
+			"invoice_content_hash": row.ContentHash,
+			"reason":               reason,
+			"reversed_total":       -row.TotalMinor,
+			"voided_at":            canonjson.FormatTime(voidedAt),
+		})
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(record)
+		inserted, err := q.InsertVoid(ctx, invoicedb.InsertVoidParams{
+			InvoiceID: id, TenantID: tenantID, VoidedAt: voidedAt, Reason: reason,
+			ContentHash: hex.EncodeToString(sum[:]),
+		})
+		if err != nil {
+			return fmt.Errorf("insert void: %w", err)
+		}
+		if inserted == 0 {
+			return nil // already voided
+		}
+		return q.ReleaseClaim(ctx, invoicedb.ReleaseClaimParams{TenantID: tenantID, InvoiceID: id})
+	})
+	if err != nil {
+		return Invoice{}, err
+	}
+	return s.Get(ctx, tenantID, id)
+}
+
+// lockPeriod serializes drafts and finalizes for one customer and period.
+func lockPeriod(ctx context.Context, q *invoicedb.Queries, tenantID, customerID uuid.UUID, period ingest.Month) error {
+	key := fmt.Sprintf("metra.invoice/%s/%s/%s", tenantID, customerID, period)
+	if err := q.LockPeriod(ctx, key); err != nil {
+		return fmt.Errorf("lock period: %w", err)
+	}
+	return nil
+}
+
+// replaceLines rewrites a draft's lines. The trigger refuses this for a
+// finalized invoice, so Finalize writes lines before it flips the status.
+func replaceLines(ctx context.Context, q *invoicedb.Queries, tenantID, invoiceID uuid.UUID, lines []Line) error {
+	if err := q.DeleteLines(ctx, invoicedb.DeleteLinesParams{TenantID: tenantID, InvoiceID: invoiceID}); err != nil {
+		return fmt.Errorf("delete lines: %w", err)
+	}
+	for _, l := range lines {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
+		var lineage []byte
+		if l.Lineage != nil {
+			if lineage, err = json.Marshal(l.Lineage); err != nil {
+				return err
+			}
+		}
+		steps, err := json.Marshal(l.Steps)
+		if err != nil {
+			return err
+		}
+		var meterKey *string
+		if l.MeterKey != "" {
+			meterKey = &l.MeterKey
+		}
+		if err := q.InsertLine(ctx, invoicedb.InsertLineParams{
+			ID: id, TenantID: tenantID, InvoiceID: invoiceID, Position: int32(l.Position), //nolint:gosec // few lines
+			Kind: l.Kind, Description: l.Description, PartStart: l.PartStart, PartEnd: l.PartEnd,
+			PlanVersionID: l.PlanVersionID, ComponentID: l.ComponentID, MeterKey: meterKey,
+			Quantity: l.Quantity, PriorQuantity: l.PriorQuantity, AmountMinor: l.AmountMinor,
+			Lineage: lineage, Steps: steps,
+		}); err != nil {
+			return fmt.Errorf("insert line: %w", err)
+		}
+	}
+	return nil
+}
