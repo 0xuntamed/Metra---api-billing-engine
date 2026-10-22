@@ -233,6 +233,24 @@ func (q *Queries) GetPlan(ctx context.Context, arg GetPlanParams) (Plan, error) 
 	return i, err
 }
 
+const getPlanKeyForVersion = `-- name: GetPlanKeyForVersion :one
+SELECT p.key FROM plans p
+JOIN plan_versions v ON v.plan_id = p.id
+WHERE v.tenant_id = $1 AND v.id = $2
+`
+
+type GetPlanKeyForVersionParams struct {
+	TenantID uuid.UUID
+	ID       uuid.UUID
+}
+
+func (q *Queries) GetPlanKeyForVersion(ctx context.Context, arg GetPlanKeyForVersionParams) (string, error) {
+	row := q.db.QueryRow(ctx, getPlanKeyForVersion, arg.TenantID, arg.ID)
+	var key string
+	err := row.Scan(&key)
+	return key, err
+}
+
 const getPlanVersion = `-- name: GetPlanVersion :one
 SELECT id, tenant_id, plan_id, version, status, minimum_commit, created_at, published_at FROM plan_versions
 WHERE tenant_id = $1 AND plan_id = $2 AND version = $3

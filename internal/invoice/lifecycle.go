@@ -195,6 +195,15 @@ func (s *Service) Void(ctx context.Context, tenantID, id uuid.UUID, reason strin
 		if row.Status != StatusFinalized {
 			return ErrNotFinalized
 		}
+		// A later live invoice that adjusts this one must go first, or the
+		// replacement would bill the same late events again (ADR-0009).
+		adjusted, err := q.LiveAdjustmentsExist(ctx, invoicedb.LiveAdjustmentsExistParams{TenantID: tenantID, AdjustsInvoiceID: &id})
+		if err != nil {
+			return fmt.Errorf("check adjustments: %w", err)
+		}
+		if adjusted {
+			return ErrHasAdjustments
+		}
 		voidedAt, err := q.DBNow(ctx)
 		if err != nil {
 			return err
@@ -267,7 +276,7 @@ func replaceLines(ctx context.Context, q *invoicedb.Queries, tenantID, invoiceID
 			Kind: l.Kind, Description: l.Description, PartStart: l.PartStart, PartEnd: l.PartEnd,
 			PlanVersionID: l.PlanVersionID, ComponentID: l.ComponentID, MeterKey: meterKey,
 			Quantity: l.Quantity, PriorQuantity: l.PriorQuantity, AmountMinor: l.AmountMinor,
-			Lineage: lineage, Steps: steps,
+			Lineage: lineage, Steps: steps, AdjustsInvoiceID: l.AdjustsInvoiceID,
 		}); err != nil {
 			return fmt.Errorf("insert line: %w", err)
 		}

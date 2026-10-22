@@ -231,27 +231,28 @@ func (q *Queries) GetVoid(ctx context.Context, arg GetVoidParams) (InvoiceVoid, 
 const insertLine = `-- name: InsertLine :exec
 INSERT INTO invoice_lines (id, tenant_id, invoice_id, position, kind, description, part_start, part_end,
                            plan_version_id, component_id, meter_key, quantity, prior_quantity,
-                           amount_minor, lineage, steps)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                           amount_minor, lineage, steps, adjusts_invoice_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 `
 
 type InsertLineParams struct {
-	ID            uuid.UUID
-	TenantID      uuid.UUID
-	InvoiceID     uuid.UUID
-	Position      int32
-	Kind          string
-	Description   string
-	PartStart     time.Time
-	PartEnd       time.Time
-	PlanVersionID uuid.UUID
-	ComponentID   *uuid.UUID
-	MeterKey      *string
-	Quantity      decimal.Decimal
-	PriorQuantity *decimal.Decimal
-	AmountMinor   int64
-	Lineage       []byte
-	Steps         []byte
+	ID               uuid.UUID
+	TenantID         uuid.UUID
+	InvoiceID        uuid.UUID
+	Position         int32
+	Kind             string
+	Description      string
+	PartStart        time.Time
+	PartEnd          time.Time
+	PlanVersionID    uuid.UUID
+	ComponentID      *uuid.UUID
+	MeterKey         *string
+	Quantity         decimal.Decimal
+	PriorQuantity    *decimal.Decimal
+	AmountMinor      int64
+	Lineage          []byte
+	Steps            []byte
+	AdjustsInvoiceID *uuid.UUID
 }
 
 func (q *Queries) InsertLine(ctx context.Context, arg InsertLineParams) error {
@@ -272,6 +273,7 @@ func (q *Queries) InsertLine(ctx context.Context, arg InsertLineParams) error {
 		arg.AmountMinor,
 		arg.Lineage,
 		arg.Steps,
+		arg.AdjustsInvoiceID,
 	)
 	return err
 }
@@ -302,6 +304,60 @@ func (q *Queries) InsertVoid(ctx context.Context, arg InsertVoidParams) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const listBilledAdjustments = `-- name: ListBilledAdjustments :many
+SELECT l.id, l.tenant_id, l.invoice_id, l.position, l.kind, l.description, l.part_start, l.part_end, l.plan_version_id, l.component_id, l.meter_key, l.quantity, l.prior_quantity, l.amount_minor, l.lineage, l.steps, l.adjusts_invoice_id FROM invoice_lines l
+JOIN invoices i ON i.id = l.invoice_id
+WHERE l.tenant_id = $1 AND l.adjusts_invoice_id = $2
+  AND i.status = 'finalized'
+  AND NOT EXISTS (SELECT 1 FROM invoice_voids v WHERE v.invoice_id = i.id)
+ORDER BY i.finalized_at, l.position
+`
+
+type ListBilledAdjustmentsParams struct {
+	TenantID         uuid.UUID
+	AdjustsInvoiceID *uuid.UUID
+}
+
+// Adjustment lines already billed against an invoice: on finalized,
+// non-voided invoices only. Drafts bill nothing.
+func (q *Queries) ListBilledAdjustments(ctx context.Context, arg ListBilledAdjustmentsParams) ([]InvoiceLine, error) {
+	rows, err := q.db.Query(ctx, listBilledAdjustments, arg.TenantID, arg.AdjustsInvoiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []InvoiceLine
+	for rows.Next() {
+		var i InvoiceLine
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.InvoiceID,
+			&i.Position,
+			&i.Kind,
+			&i.Description,
+			&i.PartStart,
+			&i.PartEnd,
+			&i.PlanVersionID,
+			&i.ComponentID,
+			&i.MeterKey,
+			&i.Quantity,
+			&i.PriorQuantity,
+			&i.AmountMinor,
+			&i.Lineage,
+			&i.Steps,
+			&i.AdjustsInvoiceID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listCustomerInvoices = `-- name: ListCustomerInvoices :many
@@ -363,6 +419,38 @@ func (q *Queries) ListCustomerInvoices(ctx context.Context, arg ListCustomerInvo
 	return items, nil
 }
 
+const listLatePeriods = `-- name: ListLatePeriods :many
+SELECT period_start FROM late_periods
+WHERE tenant_id = $1 AND customer_external_id = $2 AND period_start < $3
+ORDER BY period_start
+`
+
+type ListLatePeriodsParams struct {
+	TenantID           uuid.UUID
+	CustomerExternalID string
+	PeriodStart        time.Time
+}
+
+func (q *Queries) ListLatePeriods(ctx context.Context, arg ListLatePeriodsParams) ([]time.Time, error) {
+	rows, err := q.db.Query(ctx, listLatePeriods, arg.TenantID, arg.CustomerExternalID, arg.PeriodStart)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []time.Time
+	for rows.Next() {
+		var period_start time.Time
+		if err := rows.Scan(&period_start); err != nil {
+			return nil, err
+		}
+		items = append(items, period_start)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLines = `-- name: ListLines :many
 SELECT id, tenant_id, invoice_id, position, kind, description, part_start, part_end, plan_version_id, component_id, meter_key, quantity, prior_quantity, amount_minor, lineage, steps, adjusts_invoice_id FROM invoice_lines
 WHERE tenant_id = $1 AND invoice_id = $2
@@ -410,6 +498,28 @@ func (q *Queries) ListLines(ctx context.Context, arg ListLinesParams) ([]Invoice
 		return nil, err
 	}
 	return items, nil
+}
+
+const liveAdjustmentsExist = `-- name: LiveAdjustmentsExist :one
+SELECT EXISTS (
+    SELECT 1 FROM invoice_lines l
+    JOIN invoices i ON i.id = l.invoice_id
+    WHERE l.tenant_id = $1 AND l.adjusts_invoice_id = $2
+      AND i.status = 'finalized'
+      AND NOT EXISTS (SELECT 1 FROM invoice_voids v WHERE v.invoice_id = i.id)
+) AS adjusted
+`
+
+type LiveAdjustmentsExistParams struct {
+	TenantID         uuid.UUID
+	AdjustsInvoiceID *uuid.UUID
+}
+
+func (q *Queries) LiveAdjustmentsExist(ctx context.Context, arg LiveAdjustmentsExistParams) (bool, error) {
+	row := q.db.QueryRow(ctx, liveAdjustmentsExist, arg.TenantID, arg.AdjustsInvoiceID)
+	var adjusted bool
+	err := row.Scan(&adjusted)
+	return adjusted, err
 }
 
 const lockInvoice = `-- name: LockInvoice :one

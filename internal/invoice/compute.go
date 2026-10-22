@@ -95,6 +95,20 @@ func (s *Service) compute(ctx context.Context, tenantID uuid.UUID, cust customer
 		}
 		lines[i] = l
 	}
+
+	// Late events for earlier, finalized periods are billed here as
+	// adjustments (FR-INV-10).
+	adjustments, err := s.adjustments(ctx, tenantID, cust, cur, period, cutoff)
+	if err != nil {
+		return computed{}, err
+	}
+	total := res.TotalMinor
+	for _, a := range adjustments {
+		if total, err = addMinor(total, a.AmountMinor); err != nil {
+			return computed{}, err
+		}
+	}
+	lines = append(lines, adjustments...)
 	sortLines(lines)
 	for i := range lines {
 		lines[i].Position = i
@@ -102,12 +116,12 @@ func (s *Service) compute(ctx context.Context, tenantID uuid.UUID, cust customer
 
 	body, hash, err := Canonical(Doc{
 		Currency: cur.Code, CustomerID: cust.ExternalID, PeriodStart: from, PeriodEnd: to,
-		CutoffAt: cutoff, Parts: docParts, Lines: lines, TotalMinor: res.TotalMinor,
+		CutoffAt: cutoff, Parts: docParts, Lines: lines, TotalMinor: total,
 	})
 	if err != nil {
 		return computed{}, err
 	}
-	return computed{lines: lines, total: res.TotalMinor, canonical: body, hash: hash}, nil
+	return computed{lines: lines, total: total, canonical: body, hash: hash}, nil
 }
 
 func fromRating(rl rating.Line) (Line, error) {

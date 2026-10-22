@@ -127,6 +127,7 @@ func invoiceConflictCode(err error) string {
 		"draft_stale":      invoice.ErrDraftStale,
 		"not_finalized":    invoice.ErrNotFinalized,
 		"rollups_behind":   invoice.ErrRollupsBehind,
+		"has_adjustments":  invoice.ErrHasAdjustments,
 	} {
 		if errors.Is(err, target) {
 			return code

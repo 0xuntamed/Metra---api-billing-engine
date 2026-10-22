@@ -58,6 +58,7 @@ func lineFromRow(r invoicedb.InvoiceLine) (Line, error) {
 		ID: r.ID, Position: int(r.Position), Kind: r.Kind, Description: r.Description,
 		PartStart: r.PartStart, PartEnd: r.PartEnd, PlanVersionID: r.PlanVersionID, ComponentID: r.ComponentID,
 		Quantity: r.Quantity, PriorQuantity: r.PriorQuantity, AmountMinor: r.AmountMinor,
+		AdjustsInvoiceID: r.AdjustsInvoiceID,
 	}
 	if r.MeterKey != nil {
 		l.MeterKey = *r.MeterKey
@@ -144,6 +145,9 @@ func (s *Service) Verify(ctx context.Context, tenantID, id uuid.UUID) error {
 func partsOf(lines []Line) []DocPart {
 	var parts []DocPart
 	for _, l := range lines {
+		if l.Kind == kindAdjustment {
+			continue // adjustments belong to earlier periods
+		}
 		p := DocPart{Start: l.PartStart, End: l.PartEnd, PlanVersionID: l.PlanVersionID}
 		if !slices.ContainsFunc(parts, func(q DocPart) bool {
 			return q.Start.Equal(p.Start) && q.End.Equal(p.End) && q.PlanVersionID == p.PlanVersionID

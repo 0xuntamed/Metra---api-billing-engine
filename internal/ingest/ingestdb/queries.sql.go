@@ -207,3 +207,32 @@ func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]ListE
 	}
 	return items, nil
 }
+
+const markLatePeriods = `-- name: MarkLatePeriods :exec
+INSERT INTO late_periods (tenant_id, customer_external_id, period_start, late_events)
+SELECT $1::uuid, l.customer_external_id, l.period_start, count(*)
+FROM (
+    SELECT e.customer_external_id, date_trunc('month', e.occurred_at, 'UTC') AS period_start
+    FROM (SELECT unnest($2::text[]) AS customer_external_id,
+                 unnest($3::timestamptz[]) AS occurred_at) e
+) l
+JOIN customers c ON c.tenant_id = $1 AND c.external_id = l.customer_external_id
+JOIN live_invoices li ON li.tenant_id = $1 AND li.customer_id = c.id AND li.period_start = l.period_start
+GROUP BY l.customer_external_id, l.period_start
+ON CONFLICT (tenant_id, customer_external_id, period_start)
+DO UPDATE SET late_events = late_periods.late_events + EXCLUDED.late_events, last_seen = now()
+`
+
+type MarkLatePeriodsParams struct {
+	TenantID            uuid.UUID
+	CustomerExternalIds []string
+	OccurredAts         []time.Time
+}
+
+// Section 9.3: an event for a month that already has a finalized, non-voided
+// invoice is late. Record the month, in the ingest transaction, so the next
+// invoice adjusts it (FR-INV-10).
+func (q *Queries) MarkLatePeriods(ctx context.Context, arg MarkLatePeriodsParams) error {
+	_, err := q.db.Exec(ctx, markLatePeriods, arg.TenantID, arg.CustomerExternalIds, arg.OccurredAts)
+	return err
+}

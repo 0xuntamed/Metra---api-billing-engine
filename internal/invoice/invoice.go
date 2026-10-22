@@ -41,6 +41,9 @@ var (
 	// ErrLineageMismatch means the events behind a line no longer aggregate
 	// to its quantity (FR-EXP-03). It is an alert, never expected.
 	ErrLineageMismatch = errors.New("invoice: the line's events no longer aggregate to its quantity")
+	// ErrHasAdjustments means a later live invoice adjusts this one, so it
+	// cannot be voided before that invoice is (ADR-0009).
+	ErrHasAdjustments = errors.New("invoice: a later live invoice carries adjustments for this one; void that invoice first")
 	// ErrRollupsBehind means finalize must wait for the aggregator (INV-3a).
 	// Retryable, not an alert.
 	ErrRollupsBehind = aggregate.ErrRollupsBehind
@@ -98,6 +101,9 @@ type Line struct {
 	// Lineage is set on usage lines (FR-INV-07).
 	Lineage *Lineage
 	Steps   []rating.Step
+	// AdjustsInvoiceID is set on adjustment lines: the finalized invoice
+	// whose period the line corrects (TL-2).
+	AdjustsInvoiceID *uuid.UUID
 }
 
 // Lineage is the frozen query behind a usage line: enough to re-run the

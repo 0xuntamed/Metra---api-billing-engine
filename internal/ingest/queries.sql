@@ -44,3 +44,20 @@ WHERE tenant_id = @tenant_id
   AND (occurred_at, id) > (@after_occurred_at::timestamptz, @after_id::uuid)
 ORDER BY occurred_at, id
 LIMIT @page_limit;
+
+-- name: MarkLatePeriods :exec
+-- Section 9.3: an event for a month that already has a finalized, non-voided
+-- invoice is late. Record the month, in the ingest transaction, so the next
+-- invoice adjusts it (FR-INV-10).
+INSERT INTO late_periods (tenant_id, customer_external_id, period_start, late_events)
+SELECT @tenant_id::uuid, l.customer_external_id, l.period_start, count(*)
+FROM (
+    SELECT e.customer_external_id, date_trunc('month', e.occurred_at, 'UTC') AS period_start
+    FROM (SELECT unnest(@customer_external_ids::text[]) AS customer_external_id,
+                 unnest(@occurred_ats::timestamptz[]) AS occurred_at) e
+) l
+JOIN customers c ON c.tenant_id = @tenant_id AND c.external_id = l.customer_external_id
+JOIN live_invoices li ON li.tenant_id = @tenant_id AND li.customer_id = c.id AND li.period_start = l.period_start
+GROUP BY l.customer_external_id, l.period_start
+ON CONFLICT (tenant_id, customer_external_id, period_start)
+DO UPDATE SET late_events = late_periods.late_events + EXCLUDED.late_events, last_seen = now();

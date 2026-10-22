@@ -110,3 +110,8 @@ WHERE s.tenant_id = @tenant_id
   AND c.external_id = @customer_external_id
   AND tstzrange(s.starts_at, s.ends_at) && tstzrange(@from_time::timestamptz, @to_time::timestamptz)
 ORDER BY s.starts_at;
+
+-- name: GetPlanKeyForVersion :one
+SELECT p.key FROM plans p
+JOIN plan_versions v ON v.plan_id = p.id
+WHERE v.tenant_id = $1 AND v.id = $2;

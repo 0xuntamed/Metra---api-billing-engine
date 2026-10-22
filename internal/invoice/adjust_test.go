@@ -1,0 +1,309 @@
+package invoice_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/untamedbilal/metra/internal/customer"
+	"github.com/untamedbilal/metra/internal/ingest"
+	"github.com/untamedbilal/metra/internal/invoice"
+	"github.com/untamedbilal/metra/internal/meter"
+	"github.com/untamedbilal/metra/internal/plan"
+	"github.com/untamedbilal/metra/internal/rating"
+)
+
+// Late events and adjustment lines (FR-INV-10, TL-1..3a, INV-8). Written
+// before the adjustment code, as rule 15.1.3 asks for core rules.
+
+var (
+	oct = mustMonth("2026-10")
+	nov = mustMonth("2026-11")
+	// December 15: September, October, and November are all past their
+	// watermark for the eligibility check.
+	dec15 = time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+)
+
+func adjustEnv(t *testing.T) *env {
+	t.Helper()
+	return newEnv(t, invoice.Options{Now: func() time.Time { return dec15 }})
+}
+
+// sendAs ingests events for any customer.
+func (e *env) sendAs(t *testing.T, customerID string, at time.Time, props ...string) {
+	t.Helper()
+	raw := make([]json.RawMessage, len(props))
+	for i, p := range props {
+		e.seq++
+		raw[i] = json.RawMessage(fmt.Sprintf(
+			`{"event_id":"ev%d","customer_id":%q,"event_type":"llm.completion","occurred_at":%q,"properties":%s}`,
+			e.seq, customerID, at.Format(time.RFC3339Nano), p))
+	}
+	rs, err := e.ingest.Ingest(ctx, e.tenant, raw)
+	require.NoError(t, err)
+	for _, r := range rs {
+		require.Equal(t, ingest.StatusAccepted, r.Status, r.Reason)
+	}
+}
+
+// publish creates and publishes a one-version plan.
+func (e *env) publish(t *testing.T, key string, commit *decimal.Decimal, cs ...rating.Component) {
+	t.Helper()
+	_, err := e.plans.CreatePlan(ctx, e.tenant, key, key)
+	require.NoError(t, err)
+	_, err = e.plans.CreateVersion(ctx, e.tenant, key, plan.VersionInput{MinimumCommit: commit, Components: cs})
+	require.NoError(t, err)
+	_, err = e.plans.Publish(ctx, e.tenant, key, 1)
+	require.NoError(t, err)
+}
+
+// customerOn creates a customer subscribed to a plan from September 1.
+func (e *env) customerOn(t *testing.T, customerID, planKey string) {
+	t.Helper()
+	_, err := customer.NewService(e.pool).Create(ctx, e.tenant, customerID, "")
+	require.NoError(t, err)
+	_, err = e.plans.Subscribe(ctx, e.tenant, plan.SubscribeInput{CustomerExternalID: customerID, PlanKey: planKey, Version: 1, StartsAt: sepFrom})
+	require.NoError(t, err)
+}
+
+// finalizeMonth drafts and finalizes a customer's invoice for a month.
+func (e *env) finalizeMonth(t *testing.T, customerID string, m ingest.Month) invoice.Invoice {
+	t.Helper()
+	draft, err := e.invoices.Draft(ctx, e.tenant, customerID, m, nil)
+	require.NoError(t, err)
+	e.rollUp(t)
+	inv, err := e.invoices.Finalize(ctx, e.tenant, draft.ID, "")
+	require.NoError(t, err)
+	require.NoError(t, e.invoices.Verify(ctx, e.tenant, inv.ID))
+	return inv
+}
+
+func adjustmentLines(inv invoice.Invoice) []invoice.Line {
+	var out []invoice.Line
+	for _, l := range inv.Lines {
+		if l.Kind == "adjustment" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func lineFor(t *testing.T, lines []invoice.Line, meterKey string) invoice.Line {
+	t.Helper()
+	for _, l := range lines {
+		if l.MeterKey == meterKey {
+			return l
+		}
+	}
+	t.Fatalf("no line for meter %q", meterKey)
+	return invoice.Line{}
+}
+
+// assertINV8 checks that, for one customer, period, and meter, the billed
+// quantities (original line plus adjustments, on finalized non-voided
+// invoices) equal the meter over all accepted events (INV-8).
+func (e *env) assertINV8(t *testing.T, customerID string, period ingest.Month, meterKey string) {
+	t.Helper()
+	var billed decimal.Decimal
+	require.NoError(t, e.pool.QueryRow(ctx, `
+		SELECT coalesce(sum(l.quantity), 0)
+		FROM invoice_lines l
+		JOIN invoices i ON i.id = l.invoice_id
+		JOIN customers c ON c.id = i.customer_id
+		WHERE i.tenant_id = $1 AND c.external_id = $2 AND l.meter_key = $3
+		  AND i.status = 'finalized' AND NOT EXISTS (SELECT 1 FROM invoice_voids v WHERE v.invoice_id = i.id)
+		  AND l.part_start >= $4 AND l.part_start < $5
+		  AND (l.kind = 'adjustment' OR (l.kind = 'usage' AND i.period_start = $4))`,
+		e.tenant, customerID, meterKey, period.Time(), period.Add(1).Time()).Scan(&billed))
+
+	m, err := e.meters.Get(ctx, e.tenant, meterKey)
+	require.NoError(t, err)
+	u, err := e.meters.Aggregate(ctx, e.tenant, m, meter.Window{CustomerExternalID: customerID, From: period.Time(), To: period.Add(1).Time()})
+	require.NoError(t, err)
+	assert.True(t, billed.Equal(u.Value), "INV-8 %s/%s: billed %s, events say %s", customerID, meterKey, billed, u.Value)
+}
+
+// Phase 4 acceptance (TL-1, TL-3): an event for a finalized period becomes
+// an adjustment on the next invoice, rated under the ORIGINAL plan version,
+// as rate(all usage) - rate(usage already billed).
+func TestLateEventBecomesAdjustment(t *testing.T) {
+	e := adjustEnv(t)
+	at := sepFrom.Add(48 * time.Hour)
+	e.send(t, at, `{"tokens":3000000}`, `{"tokens":2800000}`)
+	sept := e.finalizeMonth(t, "cus_1", sep)
+	// 5.8M tokens, 1M free: 4.8M x 0.002 = 9,600.00; 2 calls x 0.01; fee 49.
+	require.Equal(t, int64(4900+960000+2), sept.TotalMinor)
+
+	// In October the customer moves to a plan with very different prices.
+	e.publish(t, "pro2", nil,
+		rating.Component{Name: "Fee", Model: rating.Flat, Amount: d("10")},
+		rating.Component{Name: "Tokens", MeterKey: "tokens", Model: rating.PerUnit, UnitPrice: d("1")},
+		rating.Component{Name: "Calls", MeterKey: "calls", Model: rating.PerUnit, UnitPrice: d("5")})
+	subs, err := e.plans.ListSubscriptions(ctx, e.tenant, "cus_1")
+	require.NoError(t, err)
+	_, err = e.plans.ChangeSubscription(ctx, e.tenant, subs[0].ID, plan.ChangeInput{PlanKey: "pro2", Version: 1, At: oct.Time()})
+	require.NoError(t, err)
+
+	e.send(t, sepFrom.Add(19*24*time.Hour), `{"tokens":400000}`) // late: September is finalized
+	octInv := e.finalizeMonth(t, "cus_1", oct)
+
+	adj := adjustmentLines(octInv)
+	require.Len(t, adj, 2, "tokens and calls changed")
+	tokens := lineFor(t, adj, "tokens")
+	// 6.2M tokens: 5M x 0.002 + 0.2M x 0.0015 = 10,300.00, minus 9,600.00
+	// billed = 700.00. Rating the late 400k alone would give 800.00, and the
+	// October plan would give 400,000.00.
+	assert.Equal(t, int64(70000), tokens.AmountMinor)
+	assert.True(t, d("400000").Equal(tokens.Quantity), "quantity is the delta")
+	require.NotNil(t, tokens.PriorQuantity)
+	assert.True(t, d("5800000").Equal(*tokens.PriorQuantity))
+	assert.Equal(t, sept.Lines[0].PlanVersionID, tokens.PlanVersionID, "TL-1: the original plan version")
+	require.NotNil(t, tokens.AdjustsInvoiceID)
+	assert.Equal(t, sept.ID, *tokens.AdjustsInvoiceID, "TL-2: names the corrected invoice")
+	assert.True(t, sepFrom.Equal(tokens.PartStart), "TL-2: the original period")
+	assert.Contains(t, tokens.Description, "2026-09")
+	require.NotNil(t, tokens.Lineage)
+	assert.True(t, octInv.CutoffAt.Equal(tokens.Lineage.CutoffAt), "TL-3a: lineage with the new cutoff")
+
+	calls := lineFor(t, adj, "calls")
+	assert.Equal(t, int64(1), calls.AmountMinor, "one more call at 0.01, not 5.00")
+	assert.True(t, d("1").Equal(calls.Quantity))
+
+	// October itself: fee 10.00, no October usage.
+	assert.Equal(t, int64(70000+1+1000), octInv.TotalMinor)
+
+	// FR-EXP-03 on an adjustment line: its events give prior + quantity.
+	ex, err := e.invoices.Explain(ctx, e.tenant, octInv.ID, tokens.ID, "", 10)
+	require.NoError(t, err)
+	assert.True(t, d("6200000").Equal(ex.Check.Recomputed))
+
+	e.assertINV8(t, "cus_1", sep, "tokens")
+	e.assertINV8(t, "cus_1", sep, "calls")
+}
+
+// Adjustments already billed are not billed again; a later late event is
+// adjusted against the new baseline.
+func TestAdjustmentsAreBilledOnce(t *testing.T) {
+	e := adjustEnv(t)
+	e.send(t, sepFrom.Add(48*time.Hour), `{"tokens":3000000}`, `{"tokens":2800000}`)
+	e.finalizeMonth(t, "cus_1", sep)
+	e.send(t, sepFrom.Add(10*24*time.Hour), `{"tokens":400000}`)
+	e.finalizeMonth(t, "cus_1", oct)
+
+	novDraft, err := e.invoices.Draft(ctx, e.tenant, "cus_1", nov, nil)
+	require.NoError(t, err)
+	assert.Empty(t, adjustmentLines(novDraft), "October already billed the adjustment")
+
+	e.send(t, sepFrom.Add(11*24*time.Hour), `{"tokens":100000}`)
+	novInv := e.finalizeMonth(t, "cus_1", nov)
+	adj := adjustmentLines(novInv)
+	tokens := lineFor(t, adj, "tokens")
+	// 6.3M: 5M x 0.002 + 0.3M x 0.0015 = 10,450.00, minus 10,300.00 billed.
+	assert.Equal(t, int64(15000), tokens.AmountMinor)
+	assert.True(t, d("100000").Equal(tokens.Quantity))
+	assert.True(t, d("6200000").Equal(*tokens.PriorQuantity))
+	e.assertINV8(t, "cus_1", sep, "tokens")
+}
+
+// Phase 4 acceptance (TL-3a, INV-8): a late event that raises a max gives
+// an adjustment with the right prior quantity; one that does not raise it
+// gives no line.
+func TestLateEventsOnAMaxMeter(t *testing.T) {
+	e := adjustEnv(t)
+	e.publish(t, "peaky", nil, rating.Component{Name: "Peak tokens", MeterKey: "peak", Model: rating.PerUnit, UnitPrice: d("0.01")})
+	e.customerOn(t, "cus_2", "peaky")
+	e.sendAs(t, "cus_2", sepFrom.Add(time.Hour), `{"tokens":100}`, `{"tokens":300}`)
+	sept := e.finalizeMonth(t, "cus_2", sep)
+	require.Equal(t, int64(300), sept.TotalMinor)
+
+	e.sendAs(t, "cus_2", sepFrom.Add(2*time.Hour), `{"tokens":250}`)
+	draft, err := e.invoices.Draft(ctx, e.tenant, "cus_2", oct, nil)
+	require.NoError(t, err)
+	assert.Empty(t, adjustmentLines(draft), "250 does not raise the max of 300")
+
+	e.sendAs(t, "cus_2", sepFrom.Add(3*time.Hour), `{"tokens":900}`)
+	octInv := e.finalizeMonth(t, "cus_2", oct)
+	peak := lineFor(t, adjustmentLines(octInv), "peak")
+	assert.True(t, d("300").Equal(*peak.PriorQuantity))
+	assert.True(t, d("600").Equal(peak.Quantity))
+	assert.Equal(t, int64(600), peak.AmountMinor)
+	e.assertINV8(t, "cus_2", sep, "peak")
+}
+
+// Late usage that shrinks a minimum-commit top-up: the usage goes up and
+// the top-up comes down by the same amount (TL-3: rate(all) - rate(billed)).
+func TestLateUsageShrinksTopUp(t *testing.T) {
+	e := adjustEnv(t)
+	e.publish(t, "committed", dp("100"), rating.Component{Name: "Calls", MeterKey: "calls", Model: rating.PerUnit, UnitPrice: d("1")})
+	e.customerOn(t, "cus_3", "committed")
+	thirty := make([]string, 30)
+	for i := range thirty {
+		thirty[i] = `{}`
+	}
+	e.sendAs(t, "cus_3", sepFrom.Add(time.Hour), thirty...)
+	sept := e.finalizeMonth(t, "cus_3", sep)
+	require.Equal(t, int64(10000), sept.TotalMinor, "30.00 of calls plus a 70.00 top-up")
+
+	e.sendAs(t, "cus_3", sepFrom.Add(2*time.Hour), thirty[:20]...)
+	octInv := e.finalizeMonth(t, "cus_3", oct)
+	adj := adjustmentLines(octInv)
+	require.Len(t, adj, 2)
+	calls := lineFor(t, adj, "calls")
+	assert.Equal(t, int64(2000), calls.AmountMinor)
+	var topUp invoice.Line
+	for _, l := range adj {
+		if l.MeterKey == "" {
+			topUp = l
+		}
+	}
+	assert.Equal(t, int64(-2000), topUp.AmountMinor, "the top-up shrinks from 70.00 to 50.00")
+	assert.Contains(t, topUp.Description, "Minimum commit")
+	assert.Nil(t, topUp.Lineage)
+}
+
+// Section 9.3: ingest marks the months that were already finalized.
+func TestIngestMarksLatePeriods(t *testing.T) {
+	e := adjustEnv(t)
+	e.send(t, sepFrom.Add(time.Hour), `{"tokens":1}`)
+	e.finalizeMonth(t, "cus_1", sep)
+
+	e.send(t, sepFrom.Add(2*time.Hour), `{"tokens":1}`, `{"tokens":2}`) // late
+	e.send(t, oct.Time().Add(time.Hour), `{"tokens":3}`)               // October is open: not late
+	var months []time.Time
+	var counts []int64
+	rows, err := e.pool.Query(ctx, `SELECT period_start, late_events FROM late_periods WHERE tenant_id = $1 ORDER BY 1`, e.tenant)
+	require.NoError(t, err)
+	for rows.Next() {
+		var m time.Time
+		var n int64
+		require.NoError(t, rows.Scan(&m, &n))
+		months, counts = append(months, m), append(counts, n)
+	}
+	require.NoError(t, rows.Err())
+	require.Len(t, months, 1)
+	assert.True(t, sepFrom.Equal(months[0]))
+	assert.Equal(t, []int64{2}, counts)
+}
+
+// ADR-0009: an invoice that a later live invoice adjusts cannot be voided
+// first; otherwise its replacement would bill the late events again.
+func TestVoidWaitsForAdjustingInvoices(t *testing.T) {
+	e := adjustEnv(t)
+	e.send(t, sepFrom.Add(time.Hour), `{"tokens":2000000}`)
+	sept := e.finalizeMonth(t, "cus_1", sep)
+	e.send(t, sepFrom.Add(2*time.Hour), `{"tokens":1000}`)
+	octInv := e.finalizeMonth(t, "cus_1", oct)
+	require.NotEmpty(t, adjustmentLines(octInv))
+
+	_, err := e.invoices.Void(ctx, e.tenant, sept.ID, "wrong")
+	require.ErrorIs(t, err, invoice.ErrHasAdjustments)
+	_, err = e.invoices.Void(ctx, e.tenant, octInv.ID, "redo")
+	require.NoError(t, err)
+	_, err = e.invoices.Void(ctx, e.tenant, sept.ID, "wrong")
+	require.NoError(t, err, "with the adjusting invoice voided, September can be voided")
+}

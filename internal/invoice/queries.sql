@@ -33,8 +33,8 @@ WHERE tenant_id = $1 AND invoice_id = $2;
 -- name: InsertLine :exec
 INSERT INTO invoice_lines (id, tenant_id, invoice_id, position, kind, description, part_start, part_end,
                            plan_version_id, component_id, meter_key, quantity, prior_quantity,
-                           amount_minor, lineage, steps)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16);
+                           amount_minor, lineage, steps, adjusts_invoice_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17);
 
 -- name: GetInvoice :one
 SELECT i.*, c.external_id AS customer_external_id
@@ -89,3 +89,27 @@ JOIN customers c ON c.id = i.customer_id
 LEFT JOIN invoice_voids v ON v.invoice_id = i.id
 WHERE i.tenant_id = $1 AND c.external_id = $2
 ORDER BY i.period_start DESC, i.created_at DESC;
+
+-- name: ListLatePeriods :many
+SELECT period_start FROM late_periods
+WHERE tenant_id = $1 AND customer_external_id = $2 AND period_start < $3
+ORDER BY period_start;
+
+-- name: ListBilledAdjustments :many
+-- Adjustment lines already billed against an invoice: on finalized,
+-- non-voided invoices only. Drafts bill nothing.
+SELECT l.* FROM invoice_lines l
+JOIN invoices i ON i.id = l.invoice_id
+WHERE l.tenant_id = $1 AND l.adjusts_invoice_id = $2
+  AND i.status = 'finalized'
+  AND NOT EXISTS (SELECT 1 FROM invoice_voids v WHERE v.invoice_id = i.id)
+ORDER BY i.finalized_at, l.position;
+
+-- name: LiveAdjustmentsExist :one
+SELECT EXISTS (
+    SELECT 1 FROM invoice_lines l
+    JOIN invoices i ON i.id = l.invoice_id
+    WHERE l.tenant_id = $1 AND l.adjusts_invoice_id = $2
+      AND i.status = 'finalized'
+      AND NOT EXISTS (SELECT 1 FROM invoice_voids v WHERE v.invoice_id = i.id)
+) AS adjusted;

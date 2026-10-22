@@ -331,3 +331,20 @@ func isCode(err error, code string) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == code
 }
+
+// VersionByID returns a plan version by its ID: the version an adjustment
+// re-rates its original period with (TL-1).
+func (s *Service) VersionByID(ctx context.Context, tenantID, id uuid.UUID) (Version, error) {
+	row, err := s.q.GetPlanVersionByID(ctx, plandb.GetPlanVersionByIDParams{TenantID: tenantID, ID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Version{}, ErrNotFound
+	}
+	if err != nil {
+		return Version{}, fmt.Errorf("get version: %w", err)
+	}
+	key, err := s.q.GetPlanKeyForVersion(ctx, plandb.GetPlanKeyForVersionParams{TenantID: tenantID, ID: id})
+	if err != nil {
+		return Version{}, fmt.Errorf("get plan key: %w", err)
+	}
+	return s.loadVersion(ctx, s.q, tenantID, key, row)
+}

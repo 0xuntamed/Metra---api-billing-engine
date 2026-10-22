@@ -36,6 +36,8 @@ type lineJSON struct {
 	PriorQuantity *decimal.Decimal `json:"prior_quantity"`
 	AmountMinor   int64            `json:"amount_minor"`
 	Lineage       *invoice.Lineage `json:"lineage"`
+	// AdjustsInvoiceID names the invoice an adjustment line corrects (TL-2).
+	AdjustsInvoiceID *uuid.UUID `json:"adjusts_invoice_id"`
 }
 
 type invoiceJSON struct {
@@ -61,6 +63,7 @@ func toLineJSON(l invoice.Line) lineJSON {
 		ID: l.ID, Position: l.Position, Kind: l.Kind, Description: l.Description,
 		PartStart: l.PartStart, PartEnd: l.PartEnd, PlanVersionID: l.PlanVersionID, ComponentID: l.ComponentID,
 		Quantity: l.Quantity, PriorQuantity: l.PriorQuantity, AmountMinor: l.AmountMinor, Lineage: l.Lineage,
+		AdjustsInvoiceID: l.AdjustsInvoiceID,
 	}
 	if l.MeterKey != "" {
 		out.MeterKey = &l.MeterKey

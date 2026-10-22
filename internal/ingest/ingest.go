@@ -226,6 +226,13 @@ func (s *Service) store(ctx context.Context, tenantID uuid.UUID, events []event,
 			if err := q.InsertEvents(ctx, rows); err != nil {
 				return fmt.Errorf("insert events: %w", err)
 			}
+			// Same transaction: a late event and its mark commit together
+			// (section 9.3), so no late event can go unadjusted.
+			if err := q.MarkLatePeriods(ctx, ingestdb.MarkLatePeriodsParams{
+				TenantID: tenantID, CustomerExternalIds: rows.CustomerExternalIds, OccurredAts: rows.OccurredAts,
+			}); err != nil {
+				return fmt.Errorf("mark late periods: %w", err)
+			}
 		}
 		return nil
 	})
