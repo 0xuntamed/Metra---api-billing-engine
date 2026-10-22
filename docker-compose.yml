@@ -1,0 +1,50 @@
+# Local stack (NFR-08): `docker compose up --build` starts Postgres, applies
+# migrations, then starts the API on http://localhost:8080.
+# The credentials below are for local development only.
+
+x-metra-env: &metra-env
+  METRA_DATABASE_URL: postgres://metra:metra@postgres:5432/metra?sslmode=disable
+  METRA_LOG_LEVEL: info
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: metra
+      POSTGRES_PASSWORD: metra
+      POSTGRES_DB: metra
+    # No host port: the API reaches Postgres on the compose network, and a
+    # published port clashes with a local Postgres or Windows reserved ranges.
+    # Use `docker compose exec postgres psql -U metra` to inspect the data.
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U metra -d metra"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    image: metra:local
+    build: .
+    command: ["migrate"]
+    environment: *metra-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  metra:
+    image: metra:local
+    build: .
+    command: ["serve"]
+    environment:
+      <<: *metra-env
+      METRA_HTTP_ADDR: ":8080"
+    ports:
+      - "${METRA_HTTP_PORT:-8080}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
