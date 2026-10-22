@@ -7,6 +7,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+
+	"github.com/untamedbilal/metra/internal/auth"
+	"github.com/untamedbilal/metra/internal/customer"
+	"github.com/untamedbilal/metra/internal/meter"
+	"github.com/untamedbilal/metra/internal/platform/validate"
 )
 
 // Error codes used in the standard error shape (section 11).
@@ -14,7 +19,9 @@ const (
 	codeInvalidRequest   = "invalid_request"
 	codeUnauthenticated  = "unauthenticated"
 	codeNotFound         = "not_found"
+	codeConflict         = "conflict"
 	codeMethodNotAllowed = "method_not_allowed"
+	codePayloadTooLarge  = "payload_too_large"
 	codeUnavailable      = "unavailable"
 	codeInternal         = "internal"
 )
@@ -52,15 +59,32 @@ func writeInternal(w http.ResponseWriter, r *http.Request, log *slog.Logger, err
 	writeError(w, http.StatusInternalServerError, codeInternal, "internal error", nil)
 }
 
+// writeServiceError maps a service error to its HTTP response.
+func writeServiceError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err error) {
+	var vErr *validate.Error
+	switch {
+	case errors.As(err, &vErr):
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, vErr.Error(), map[string]any{"field": vErr.Field})
+	case errors.Is(err, auth.ErrNotFound), errors.Is(err, customer.ErrNotFound), errors.Is(err, meter.ErrNotFound):
+		notFound(w, r)
+	case errors.Is(err, customer.ErrExists), errors.Is(err, meter.ErrExists):
+		writeError(w, http.StatusConflict, codeConflict, err.Error(), nil)
+	default:
+		writeInternal(w, r, log, err)
+	}
+}
+
 const maxBodyBytes = 1 << 20
 
-// decodeJSON reads exactly one JSON object from the body into dst.
-func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+var errBodyTooLarge = errors.New("body too large")
+
+// decodeJSON reads exactly one JSON object of at most limit bytes into dst.
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			return fmt.Errorf("body exceeds %d bytes", maxBodyBytes)
+			return fmt.Errorf("%w: limit is %d bytes", errBodyTooLarge, limit)
 		}
 		return fmt.Errorf("body must be a JSON object: %w", err)
 	}
@@ -68,4 +92,13 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 		return errors.New("body must hold a single JSON object")
 	}
 	return nil
+}
+
+// writeBodyError answers a decodeJSON failure: 413 when too large, else 400.
+func writeBodyError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errBodyTooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge, codePayloadTooLarge, err.Error(), nil)
+		return
+	}
+	writeError(w, http.StatusBadRequest, codeInvalidRequest, err.Error(), nil)
 }

@@ -28,15 +28,17 @@ func TestLoadDefaults(t *testing.T) {
 
 func TestLoadOverrides(t *testing.T) {
 	cfg, err := Load(env(map[string]string{
-		"METRA_DATABASE_URL":     "postgres://x",
-		"METRA_HTTP_ADDR":        ":9000",
-		"METRA_LOG_LEVEL":        "debug",
-		"METRA_SHUTDOWN_TIMEOUT": "3s",
+		"METRA_DATABASE_URL":      "postgres://x",
+		"METRA_HTTP_ADDR":         ":9000",
+		"METRA_LOG_LEVEL":         "debug",
+		"METRA_SHUTDOWN_TIMEOUT":  "3s",
+		"METRA_INGEST_MAX_FUTURE": "48h",
 	}))
 	require.NoError(t, err)
 	assert.Equal(t, ":9000", cfg.HTTPAddr)
 	assert.Equal(t, slog.LevelDebug, cfg.LogLevel)
 	assert.Equal(t, 3*time.Second, cfg.ShutdownTimeout)
+	assert.Equal(t, 48*time.Hour, cfg.IngestMaxFuture)
 }
 
 func TestLoadRejectsBadValues(t *testing.T) {
@@ -44,6 +46,7 @@ func TestLoadRejectsBadValues(t *testing.T) {
 		"log level": {"METRA_DATABASE_URL": "postgres://x", "METRA_LOG_LEVEL": "loud"},
 		"timeout":   {"METRA_DATABASE_URL": "postgres://x", "METRA_SHUTDOWN_TIMEOUT": "soon"},
 		"negative":  {"METRA_DATABASE_URL": "postgres://x", "METRA_SHUTDOWN_TIMEOUT": "-1s"},
+		"future":    {"METRA_DATABASE_URL": "postgres://x", "METRA_INGEST_MAX_FUTURE": "week"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Load(env(m))

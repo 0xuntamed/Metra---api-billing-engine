@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/untamedbilal/metra/internal/auth"
+	"github.com/untamedbilal/metra/internal/platform/validate"
 )
 
 // Unit tests: routing, middleware, and the error shape, with a fake auth
@@ -38,7 +39,7 @@ func (f *fakeAuth) Authenticate(_ context.Context, plain string) (auth.Principal
 
 func (f *fakeAuth) CreateKey(_ context.Context, tenantID uuid.UUID, name string) (auth.NewKey, error) {
 	if name == "" {
-		return auth.NewKey{}, &auth.ValidationError{Field: "name", Message: "required"}
+		return auth.NewKey{}, validate.Errorf("name", "required")
 	}
 	return auth.NewKey{APIKey: auth.APIKey{ID: uuid.New(), TenantID: tenantID, Name: name}, Plain: "mtr_new"}, nil
 }

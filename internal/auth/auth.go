@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"regexp"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -16,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/untamedbilal/metra/internal/auth/authdb"
+	"github.com/untamedbilal/metra/internal/platform/validate"
 )
 
 var (
@@ -26,14 +26,6 @@ var (
 	// owned by another tenant is also "not found" (FR-AUTH-02).
 	ErrNotFound = errors.New("auth: not found")
 )
-
-// ValidationError reports a bad input field.
-type ValidationError struct {
-	Field   string
-	Message string
-}
-
-func (e *ValidationError) Error() string { return e.Field + ": " + e.Message }
 
 // Principal is the authenticated caller of a request.
 type Principal struct {
@@ -78,11 +70,11 @@ var currencyRe = regexp.MustCompile(`^[A-Z]{3}$`)
 
 // CreateTenant creates a tenant and its first API key in one transaction.
 func (s *Service) CreateTenant(ctx context.Context, name, currency string) (Tenant, NewKey, error) {
-	if err := checkName("name", name, 200); err != nil {
+	if err := validate.Text("name", name, 200); err != nil {
 		return Tenant{}, NewKey{}, err
 	}
 	if !currencyRe.MatchString(currency) {
-		return Tenant{}, NewKey{}, &ValidationError{Field: "currency", Message: "must be an ISO 4217 code such as USD"}
+		return Tenant{}, NewKey{}, validate.Errorf("currency", "must be an ISO 4217 code such as USD")
 	}
 
 	var (
@@ -111,7 +103,7 @@ func (s *Service) CreateTenant(ctx context.Context, name, currency string) (Tena
 
 // CreateKey adds an API key to a tenant.
 func (s *Service) CreateKey(ctx context.Context, tenantID uuid.UUID, name string) (NewKey, error) {
-	if err := checkName("name", name, 100); err != nil {
+	if err := validate.Text("name", name, 100); err != nil {
 		return NewKey{}, err
 	}
 	return createKey(ctx, s.q, tenantID, name)
@@ -182,14 +174,6 @@ func (s *Service) Authenticate(ctx context.Context, plain string) (Principal, er
 		return Principal{}, fmt.Errorf("authenticate: %w", err)
 	}
 	return Principal{TenantID: row.TenantID, KeyID: row.KeyID}, nil
-}
-
-func checkName(field, v string, maxLen int) error {
-	n := utf8.RuneCountInString(v)
-	if n == 0 || n > maxLen {
-		return &ValidationError{Field: field, Message: fmt.Sprintf("must be 1 to %d characters", maxLen)}
-	}
-	return nil
 }
 
 type principalKey struct{}

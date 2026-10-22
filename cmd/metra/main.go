@@ -1,7 +1,8 @@
 // Command metra is the single metra binary. Subcommands select the role.
 //
-//	metra serve                                   run the HTTP API
-//	metra migrate                                 apply pending migrations
+//	metra serve                                   run the HTTP API and partition maintenance
+//	metra migrate                                 apply pending migrations, create partitions
+//	metra partitions create -from 2025-01 -to 2025-06   create event partitions for a backfill
 //	metra tenant create -name N -currency USD     create a tenant and its first key
 //	metra apikey create -tenant ID -name N        add a key to a tenant
 //	metra apikey revoke -tenant ID -id KEY_ID     revoke a key
@@ -24,7 +25,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/untamedbilal/metra/internal/auth"
+	"github.com/untamedbilal/metra/internal/customer"
 	"github.com/untamedbilal/metra/internal/httpapi"
+	"github.com/untamedbilal/metra/internal/ingest"
+	"github.com/untamedbilal/metra/internal/meter"
 	"github.com/untamedbilal/metra/internal/platform/config"
 	"github.com/untamedbilal/metra/internal/platform/db"
 	"github.com/untamedbilal/metra/internal/platform/logging"
@@ -33,12 +37,17 @@ import (
 const usage = `usage: metra <command> [flags]
 
 commands:
-  serve            run the HTTP API
-  migrate          apply pending database migrations
-  tenant create    create a tenant and print its first API key
-  apikey create    create an API key for a tenant
-  apikey revoke    revoke an API key
+  serve              run the HTTP API and partition maintenance
+  migrate            apply pending database migrations and create partitions
+  partitions create  create monthly event partitions (-from YYYY-MM -to YYYY-MM)
+  tenant create      create a tenant and print its first API key
+  apikey create      create an API key for a tenant
+  apikey revoke      revoke an API key
 `
+
+// partitionCheckInterval is how often serve re-runs partition maintenance
+// (FR-ING-11).
+const partitionCheckInterval = 24 * time.Hour
 
 var errUsage = errors.New("unknown or missing command")
 
@@ -72,6 +81,8 @@ func run(args []string, stdout io.Writer) error {
 		return serve(ctx, cfg, log)
 	case cmd == "migrate":
 		return migrate(ctx, cfg, log)
+	case cmd == "partitions" && len(args) > 1 && args[1] == "create":
+		return partitionsCreate(ctx, cfg, log, args[2:])
 	case cmd == "tenant" && len(args) > 1 && args[1] == "create":
 		return tenantCreate(ctx, cfg, args[2:], stdout)
 	case cmd == "apikey" && len(args) > 1 && args[1] == "create":
@@ -90,12 +101,22 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	defer pool.Close()
 
+	// Partitions must exist before the first event arrives; after that the
+	// maintenance loop keeps them ahead (FR-ING-11).
+	if _, err := ingest.EnsureWindow(ctx, pool, time.Now()); err != nil {
+		return err
+	}
+	go ingest.MaintainPartitions(ctx, pool, log, partitionCheckInterval)
+
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: httpapi.NewHandler(httpapi.Deps{
-			Logger: log,
-			Auth:   auth.NewService(pool),
-			DB:     pool,
+			Logger:    log,
+			Auth:      auth.NewService(pool),
+			Customers: customer.NewService(pool),
+			Meters:    meter.NewService(pool),
+			Events:    ingest.NewService(pool, ingest.Options{MaxFuture: cfg.IngestMaxFuture}),
+			DB:        pool,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -135,7 +156,44 @@ func migrate(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	log.Info("migrations up to date", slog.Int("applied", len(results)))
-	return nil
+
+	created, err := ingest.EnsureWindow(ctx, pool, time.Now())
+	logCreated(log, created)
+	return err
+}
+
+func partitionsCreate(ctx context.Context, cfg config.Config, log *slog.Logger, args []string) error {
+	fs := flag.NewFlagSet("partitions create", flag.ContinueOnError)
+	fromFlag := fs.String("from", "", "first month, YYYY-MM")
+	toFlag := fs.String("to", "", "last month, YYYY-MM (default: -from)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	from, err := ingest.ParseMonth(*fromFlag)
+	if err != nil {
+		return fmt.Errorf("-from: %w", err)
+	}
+	to := from
+	if *toFlag != "" {
+		if to, err = ingest.ParseMonth(*toFlag); err != nil {
+			return fmt.Errorf("-to: %w", err)
+		}
+	}
+
+	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	created, err := ingest.EnsurePartitions(ctx, pool, from, to)
+	logCreated(log, created)
+	return err
+}
+
+func logCreated(log *slog.Logger, partitions []string) {
+	for _, name := range partitions {
+		log.Info("partition created", slog.String("partition", name))
+	}
 }
 
 func tenantCreate(ctx context.Context, cfg config.Config, args []string, stdout io.Writer) error {

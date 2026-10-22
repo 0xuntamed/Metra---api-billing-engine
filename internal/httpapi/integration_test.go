@@ -11,11 +11,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/untamedbilal/metra/internal/auth"
+	"github.com/untamedbilal/metra/internal/customer"
+	"github.com/untamedbilal/metra/internal/ingest"
+	"github.com/untamedbilal/metra/internal/meter"
 	"github.com/untamedbilal/metra/internal/platform/logging"
 	"github.com/untamedbilal/metra/internal/testutil/pgtest"
 )
@@ -51,12 +55,17 @@ type api struct {
 func newAPI(t *testing.T) *api {
 	t.Helper()
 	pool := pgtest.NewDB(t)
+	_, err := ingest.EnsureWindow(context.Background(), pool, time.Now())
+	require.NoError(t, err)
 	logs := &syncBuffer{}
 	svc := auth.NewService(pool)
 	srv := httptest.NewServer(NewHandler(Deps{
-		Logger: logging.New(logs, slog.LevelDebug),
-		Auth:   svc,
-		DB:     pool,
+		Logger:    logging.New(logs, slog.LevelDebug),
+		Auth:      svc,
+		Customers: customer.NewService(pool),
+		Meters:    meter.NewService(pool),
+		Events:    ingest.NewService(pool, ingest.Options{}),
+		DB:        pool,
 	}))
 	t.Cleanup(srv.Close)
 	return &api{srv: srv, svc: svc, logs: logs}

@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"errors"
 	"net/http"
 	"time"
 
@@ -30,18 +29,13 @@ func (h *handlers) createKey(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name string `json:"name"`
 	}
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, codeInvalidRequest, err.Error(), nil)
+	if err := decodeJSON(w, r, &req, maxBodyBytes); err != nil {
+		writeBodyError(w, err)
 		return
 	}
 	key, err := h.auth.CreateKey(r.Context(), p.TenantID, req.Name)
-	var vErr *auth.ValidationError
-	if errors.As(err, &vErr) {
-		writeError(w, http.StatusBadRequest, codeInvalidRequest, vErr.Error(), map[string]any{"field": vErr.Field})
-		return
-	}
 	if err != nil {
-		writeInternal(w, r, h.log, err)
+		writeServiceError(w, r, h.log, err)
 		return
 	}
 	resp := toAPIKeyJSON(key.APIKey)
@@ -55,7 +49,7 @@ func (h *handlers) listKeys(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFrom(r.Context())
 	keys, err := h.auth.ListKeys(r.Context(), p.TenantID)
 	if err != nil {
-		writeInternal(w, r, h.log, err)
+		writeServiceError(w, r, h.log, err)
 		return
 	}
 	data := make([]apiKeyJSON, len(keys))
@@ -75,12 +69,8 @@ func (h *handlers) revokeKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key, err := h.auth.RevokeKey(r.Context(), p.TenantID, id)
-	if errors.Is(err, auth.ErrNotFound) {
-		notFound(w, r)
-		return
-	}
 	if err != nil {
-		writeInternal(w, r, h.log, err)
+		writeServiceError(w, r, h.log, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, toAPIKeyJSON(key))

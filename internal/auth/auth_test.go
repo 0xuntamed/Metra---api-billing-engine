@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/untamedbilal/metra/internal/auth"
+	"github.com/untamedbilal/metra/internal/platform/validate"
 	"github.com/untamedbilal/metra/internal/testutil/pgtest"
 )
 
@@ -110,7 +111,7 @@ func TestValidation(t *testing.T) {
 	ctx := context.Background()
 	svc := auth.NewService(pgtest.NewDB(t))
 
-	var vErr *auth.ValidationError
+	var vErr *validate.Error
 	_, _, err := svc.CreateTenant(ctx, "", "USD")
 	require.ErrorAs(t, err, &vErr)
 	assert.Equal(t, "name", vErr.Field)

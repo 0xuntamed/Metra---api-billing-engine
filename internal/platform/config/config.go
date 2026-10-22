@@ -17,6 +17,9 @@ type Config struct {
 	HTTPAddr        string
 	LogLevel        slog.Level
 	ShutdownTimeout time.Duration
+	// IngestMaxFuture is how far ahead of now occurred_at may be (FR-ING-08).
+	// Zero means the ingest default of 7 days.
+	IngestMaxFuture time.Duration
 }
 
 // Load reads the configuration through getenv (os.Getenv in production) and
@@ -42,12 +45,17 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("METRA_LOG_LEVEL: %w", err)
 	}
 
-	if v := getenv("METRA_SHUTDOWN_TIMEOUT"); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil || d <= 0 {
-			return Config{}, fmt.Errorf("METRA_SHUTDOWN_TIMEOUT: invalid duration %q", v)
+	for name, dst := range map[string]*time.Duration{
+		"METRA_SHUTDOWN_TIMEOUT":  &cfg.ShutdownTimeout,
+		"METRA_INGEST_MAX_FUTURE": &cfg.IngestMaxFuture,
+	} {
+		if v := getenv(name); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil || d <= 0 {
+				return Config{}, fmt.Errorf("%s: invalid duration %q", name, v)
+			}
+			*dst = d
 		}
-		cfg.ShutdownTimeout = d
 	}
 	return cfg, nil
 }
