@@ -29,6 +29,7 @@ import (
 	"github.com/untamedbilal/metra/internal/httpapi"
 	"github.com/untamedbilal/metra/internal/ingest"
 	"github.com/untamedbilal/metra/internal/meter"
+	"github.com/untamedbilal/metra/internal/plan"
 	"github.com/untamedbilal/metra/internal/platform/config"
 	"github.com/untamedbilal/metra/internal/platform/db"
 	"github.com/untamedbilal/metra/internal/platform/logging"
@@ -116,6 +117,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			Customers: customer.NewService(pool),
 			Meters:    meter.NewService(pool),
 			Events:    ingest.NewService(pool, ingest.Options{MaxFuture: cfg.IngestMaxFuture}),
+			Plans:     plan.NewService(pool),
 			DB:        pool,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,

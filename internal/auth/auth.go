@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/untamedbilal/metra/internal/auth/authdb"
+	"github.com/untamedbilal/metra/internal/money"
 	"github.com/untamedbilal/metra/internal/platform/validate"
 )
 
@@ -66,15 +66,13 @@ func NewService(pool *pgxpool.Pool) *Service {
 	return &Service{pool: pool, q: authdb.New(pool)}
 }
 
-var currencyRe = regexp.MustCompile(`^[A-Z]{3}$`)
-
 // CreateTenant creates a tenant and its first API key in one transaction.
 func (s *Service) CreateTenant(ctx context.Context, name, currency string) (Tenant, NewKey, error) {
 	if err := validate.Text("name", name, 200); err != nil {
 		return Tenant{}, NewKey{}, err
 	}
-	if !currencyRe.MatchString(currency) {
-		return Tenant{}, NewKey{}, validate.Errorf("currency", "must be an ISO 4217 code such as USD")
+	if _, ok := money.Lookup(currency); !ok {
+		return Tenant{}, NewKey{}, validate.Errorf("currency", "must be an ISO 4217 currency code with a minor unit, such as USD")
 	}
 
 	var (

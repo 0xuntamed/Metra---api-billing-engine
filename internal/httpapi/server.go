@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/untamedbilal/metra/internal/customer"
 	"github.com/untamedbilal/metra/internal/ingest"
 	"github.com/untamedbilal/metra/internal/meter"
+	"github.com/untamedbilal/metra/internal/plan"
 )
 
 // Authenticator resolves an API key to its tenant.
@@ -47,6 +49,18 @@ type EventService interface {
 	List(ctx context.Context, tenantID uuid.UUID, p ingest.ListParams) (ingest.Page, error)
 }
 
+type PlanService interface {
+	CreatePlan(ctx context.Context, tenantID uuid.UUID, key, name string) (plan.Plan, error)
+	GetPlan(ctx context.Context, tenantID uuid.UUID, key string) (plan.Plan, error)
+	CreateVersion(ctx context.Context, tenantID uuid.UUID, planKey string, in plan.VersionInput) (plan.Version, error)
+	GetVersion(ctx context.Context, tenantID uuid.UUID, planKey string, n int) (plan.Version, error)
+	Publish(ctx context.Context, tenantID uuid.UUID, planKey string, n int) (plan.Version, error)
+	Subscribe(ctx context.Context, tenantID uuid.UUID, in plan.SubscribeInput) (plan.Subscription, error)
+	EndSubscription(ctx context.Context, tenantID, id uuid.UUID, at time.Time) (plan.Subscription, error)
+	ChangeSubscription(ctx context.Context, tenantID, id uuid.UUID, in plan.ChangeInput) (plan.Subscription, error)
+	ListSubscriptions(ctx context.Context, tenantID uuid.UUID, customerExternalID string) ([]plan.Subscription, error)
+}
+
 // Pinger checks a dependency is reachable, for /readyz.
 type Pinger interface {
 	Ping(ctx context.Context) error
@@ -58,13 +72,14 @@ type Deps struct {
 	Customers CustomerService
 	Meters    MeterService
 	Events    EventService
+	Plans     PlanService
 	DB        Pinger
 }
 
 // NewHandler builds the full HTTP handler. /healthz and /readyz are public;
 // everything under /v1/ needs an API key.
 func NewHandler(d Deps) http.Handler {
-	h := &handlers{log: d.Logger, auth: d.Auth, customers: d.Customers, meters: d.Meters, events: d.Events, db: d.DB}
+	h := &handlers{log: d.Logger, auth: d.Auth, customers: d.Customers, meters: d.Meters, events: d.Events, plans: d.Plans, db: d.DB}
 
 	v1 := http.NewServeMux()
 	v1.Handle("/v1/api-keys", methods{
@@ -83,6 +98,15 @@ func NewHandler(d Deps) http.Handler {
 		http.MethodGet:  h.listEvents,
 		http.MethodPost: h.ingestEvents,
 	})
+	v1.Handle("/v1/plans", methods{http.MethodPost: h.createPlan})
+	v1.Handle("/v1/plans/{key}", methods{http.MethodGet: h.getPlan})
+	v1.Handle("/v1/plans/{key}/versions", methods{http.MethodPost: h.createVersion})
+	v1.Handle("/v1/plans/{key}/versions/{version}", methods{http.MethodGet: h.getVersion})
+	v1.Handle("/v1/plans/{key}/versions/{version}/publish", methods{http.MethodPost: h.publishVersion})
+	v1.Handle("/v1/subscriptions", methods{http.MethodPost: h.subscribe})
+	v1.Handle("/v1/subscriptions/{id}/end", methods{http.MethodPost: h.endSubscription})
+	v1.Handle("/v1/subscriptions/{id}/change", methods{http.MethodPost: h.changeSubscription})
+	v1.Handle("/v1/customers/{external_id}/subscriptions", methods{http.MethodGet: h.listCustomerSubscriptions})
 	v1.HandleFunc("/", notFound)
 
 	root := http.NewServeMux()
@@ -122,5 +146,6 @@ type handlers struct {
 	customers CustomerService
 	meters    MeterService
 	events    EventService
+	plans     PlanService
 	db        Pinger
 }

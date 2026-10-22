@@ -2,7 +2,7 @@
 
 A usage metering and billing engine. Companies send usage events; Metra counts them, applies a pricing plan, and produces deterministic, auditable invoices.
 
-The full specification is in [docs/requirements.md](docs/requirements.md). Current status: **Phase 1 (ingest and meters)** is done: idempotent event ingest, customers, meters, and meter aggregation. Measured performance is in [docs/benchmarks.md](docs/benchmarks.md).
+The full specification is in [docs/requirements.md](docs/requirements.md). Current status: **Phase 2 (plans and rating)** is done: idempotent event ingest, customers, meters, versioned plans, subscriptions, and the pure rating library (flat, per-unit, graduated, volume, allowance, minimum commit, proration). Measured performance is in [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Quick start
 
@@ -33,6 +33,10 @@ curl -H "Authorization: Bearer $METRA_KEY" http://localhost:8080/v1/events -d '{
 | `GET /v1/events?customer_id=&from=&to=&limit=&cursor=` | One customer's events, oldest first, paged. |
 | `POST /v1/customers`, `GET /v1/customers/{external_id}` | Customers, addressed by your own customer ID. |
 | `POST /v1/meters`, `GET /v1/meters`, `GET /v1/meters/{key}` | Meters: `count`, `sum`, `max`, `unique_count`, with filters. Meters never change once created. |
+| `POST /v1/plans`, `GET /v1/plans/{key}` | Plans, addressed by your own key. |
+| `POST /v1/plans/{key}/versions`, `GET .../versions/{n}`, `POST .../versions/{n}/publish` | Plan versions: created complete as drafts, then published. A published version never changes. Prices are decimal strings. |
+| `POST /v1/subscriptions`, `POST /v1/subscriptions/{id}/end`, `POST /v1/subscriptions/{id}/change` | Assign a published version to a customer, end it, or change plan mid-period in one step. |
+| `GET /v1/customers/{external_id}/subscriptions` | A customer's subscriptions. |
 | `POST /v1/api-keys`, `GET /v1/api-keys`, `POST /v1/api-keys/{id}/revoke` | API keys. The plain key is returned once. |
 
 Everything under `/v1` needs `Authorization: Bearer <api_key>`. Errors use `{"error": {"code", "message", "details"}}`.
@@ -59,6 +63,9 @@ internal/canonjson/  canonical JSON (payload hashes, later invoice hashes)
 internal/customer/   customers
 internal/ingest/     event validation, dedup, append, partitions, listing
 internal/meter/      meter definitions and aggregation SQL
+internal/money/      currencies (ISO 4217 minor units) and half-to-even rounding
+internal/rating/     PURE rating library: no I/O, no clock, exact arithmetic
+internal/plan/       plans, versions, price components, subscriptions
 internal/httpapi/    routing, middleware, error shape, handlers
 internal/platform/   config, logging, database, validation
 migrations/          forward-only SQL migrations, embedded in the binary

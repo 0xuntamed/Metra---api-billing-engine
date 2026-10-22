@@ -11,6 +11,7 @@ import (
 	"github.com/untamedbilal/metra/internal/auth"
 	"github.com/untamedbilal/metra/internal/customer"
 	"github.com/untamedbilal/metra/internal/meter"
+	"github.com/untamedbilal/metra/internal/plan"
 	"github.com/untamedbilal/metra/internal/platform/validate"
 )
 
@@ -67,7 +68,11 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, log *slog.Logger,
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, vErr.Error(), map[string]any{"field": vErr.Field})
 	case errors.Is(err, auth.ErrNotFound), errors.Is(err, customer.ErrNotFound), errors.Is(err, meter.ErrNotFound):
 		notFound(w, r)
-	case errors.Is(err, customer.ErrExists), errors.Is(err, meter.ErrExists):
+	case errors.Is(err, plan.ErrNotFound):
+		// The message names what is missing: customer, plan, or version.
+		writeError(w, http.StatusNotFound, codeNotFound, err.Error(), nil)
+	case errors.Is(err, customer.ErrExists), errors.Is(err, meter.ErrExists), errors.Is(err, plan.ErrExists),
+		errors.Is(err, plan.ErrDraft), errors.Is(err, plan.ErrOverlap), errors.Is(err, plan.ErrEnded):
 		writeError(w, http.StatusConflict, codeConflict, err.Error(), nil)
 	default:
 		writeInternal(w, r, log, err)

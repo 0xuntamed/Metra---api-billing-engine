@@ -20,6 +20,7 @@ import (
 	"github.com/untamedbilal/metra/internal/customer"
 	"github.com/untamedbilal/metra/internal/ingest"
 	"github.com/untamedbilal/metra/internal/meter"
+	"github.com/untamedbilal/metra/internal/plan"
 	"github.com/untamedbilal/metra/internal/platform/logging"
 	"github.com/untamedbilal/metra/internal/testutil/pgtest"
 )
@@ -65,6 +66,7 @@ func newAPI(t *testing.T) *api {
 		Customers: customer.NewService(pool),
 		Meters:    meter.NewService(pool),
 		Events:    ingest.NewService(pool, ingest.Options{}),
+		Plans:     plan.NewService(pool),
 		DB:        pool,
 	}))
 	t.Cleanup(srv.Close)

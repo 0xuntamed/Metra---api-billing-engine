@@ -116,9 +116,15 @@ func TestValidation(t *testing.T) {
 	require.ErrorAs(t, err, &vErr)
 	assert.Equal(t, "name", vErr.Field)
 
-	_, _, err = svc.CreateTenant(ctx, "Acme", "usd")
-	require.ErrorAs(t, err, &vErr)
-	assert.Equal(t, "currency", vErr.Field)
+	for _, cur := range []string{"usd", "ABC", "XAU"} { // XAU has no minor unit (ADR-0006)
+		_, _, err = svc.CreateTenant(ctx, "Acme", cur)
+		require.ErrorAs(t, err, &vErr, cur)
+		assert.Equal(t, "currency", vErr.Field)
+	}
+	for _, cur := range []string{"JPY", "BHD"} {
+		_, _, err = svc.CreateTenant(ctx, "Acme "+cur, cur)
+		require.NoError(t, err, cur)
+	}
 
 	tenant, _, err := svc.CreateTenant(ctx, "Acme", "USD")
 	require.NoError(t, err)
