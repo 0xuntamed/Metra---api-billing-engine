@@ -2,7 +2,7 @@
 
 A usage metering and billing engine. Companies send usage events; Metra counts them, applies a pricing plan, and produces deterministic, auditable invoices.
 
-The full specification is in [docs/requirements.md](docs/requirements.md). Current status: **Phase 2 (plans and rating)** is done: idempotent event ingest, customers, meters, versioned plans, subscriptions, and the pure rating library (flat, per-unit, graduated, volume, allowance, minimum commit, proration). Measured performance is in [docs/benchmarks.md](docs/benchmarks.md).
+The full specification is in [docs/requirements.md](docs/requirements.md). Current status: **Phase 3 (invoices and explainability)** is done: idempotent event ingest, customers, meters, versioned plans, subscriptions, the pure rating library, and invoices that are drafted, finalized with a content hash, voided, exported as JSON and PDF, and explained line by line down to the events. Measured performance is in [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Quick start
 
@@ -37,6 +37,11 @@ curl -H "Authorization: Bearer $METRA_KEY" http://localhost:8080/v1/events -d '{
 | `POST /v1/plans/{key}/versions`, `GET .../versions/{n}`, `POST .../versions/{n}/publish` | Plan versions: created complete as drafts, then published. A published version never changes. Prices are decimal strings. |
 | `POST /v1/subscriptions`, `POST /v1/subscriptions/{id}/end`, `POST /v1/subscriptions/{id}/change` | Assign a published version to a customer, end it, or change plan mid-period in one step. |
 | `GET /v1/customers/{external_id}/subscriptions` | A customer's subscriptions. |
+| `POST /v1/invoices/draft` `{customer_id, period: "2026-09"}` | Create or refresh the draft invoice for a calendar month (UTC). |
+| `POST /v1/invoices/{id}/finalize`, `POST /v1/invoices/{id}/void` | Freeze an invoice after its period's watermark (end + 24 h), or void it. Both are idempotent. |
+| `GET /v1/invoices/{id}`, `/json`, `/pdf` | Read an invoice. `sha256` of the `/json` body is the invoice's `content_hash`. |
+| `GET /v1/invoices/{id}/lines/{line_id}/explain` | The calculation steps and the events behind a line, re-checked against them. |
+| `GET /v1/customers/{external_id}/invoices` | A customer's invoices. |
 | `POST /v1/api-keys`, `GET /v1/api-keys`, `POST /v1/api-keys/{id}/revoke` | API keys. The plain key is returned once. |
 
 Everything under `/v1` needs `Authorization: Bearer <api_key>`. Errors use `{"error": {"code", "message", "details"}}`.
@@ -66,6 +71,7 @@ internal/meter/      meter definitions and aggregation SQL
 internal/money/      currencies (ISO 4217 minor units) and half-to-even rounding
 internal/rating/     PURE rating library: no I/O, no clock, exact arithmetic
 internal/plan/       plans, versions, price components, subscriptions
+internal/invoice/    drafts, finalize, void, canonical JSON and hash, explain, PDF; golden tests in testdata/
 internal/httpapi/    routing, middleware, error shape, handlers
 internal/platform/   config, logging, database, validation
 migrations/          forward-only SQL migrations, embedded in the binary
