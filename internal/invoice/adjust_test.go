@@ -273,7 +273,7 @@ func TestIngestMarksLatePeriods(t *testing.T) {
 	e.finalizeMonth(t, "cus_1", sep)
 
 	e.send(t, sepFrom.Add(2*time.Hour), `{"tokens":1}`, `{"tokens":2}`) // late
-	e.send(t, oct.Time().Add(time.Hour), `{"tokens":3}`)               // October is open: not late
+	e.send(t, oct.Time().Add(time.Hour), `{"tokens":3}`)                // October is open: not late
 	var months []time.Time
 	var counts []int64
 	rows, err := e.pool.Query(ctx, `SELECT period_start, late_events FROM late_periods WHERE tenant_id = $1 ORDER BY 1`, e.tenant)
