@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/shopspring/decimal"
 )
 
@@ -235,7 +234,7 @@ type WebhookDelivery struct {
 	NextAttemptAt time.Time
 	DeliveredAt   *time.Time
 	FailedAt      *time.Time
-	LastStatus    pgtype.Int4
+	LastStatus    *int32
 	LastError     *string
 }
 

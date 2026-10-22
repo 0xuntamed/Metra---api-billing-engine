@@ -27,6 +27,11 @@ overrides:
           import: github.com/shopspring/decimal
           type: Decimal
           pointer: true
+      - db_type: pg_catalog.int4
+        nullable: true
+        go_type:
+          type: int32
+          pointer: true
       - db_type: pg_catalog.int8
         nullable: true
         go_type:
@@ -94,4 +99,12 @@ sql:
       go:
         package: aggregatedb
         out: internal/aggregate/aggregatedb
+        sql_package: pgx/v5
+  - engine: postgresql
+    schema: migrations
+    queries: internal/outbox/queries.sql
+    gen:
+      go:
+        package: outboxdb
+        out: internal/outbox/outboxdb
         sql_package: pgx/v5

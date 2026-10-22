@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/untamedbilal/metra/internal/invoice"
+	"github.com/untamedbilal/metra/internal/outbox"
 )
 
 // Invoice immutability and hash tests (INV-2, INV-5, INV-6, FR-INV-02..11).
@@ -262,4 +263,41 @@ func TestFinalizeWithCorruptRollup(t *testing.T) {
 	got, err := e.invoices.Get(ctx, e.tenant, draft.ID)
 	require.NoError(t, err)
 	assert.Equal(t, invoice.StatusDraft, got.Status, "nothing was finalized")
+}
+
+// FR-WHK-02: finalize and void write their webhook in the same transaction;
+// a refused finalize writes none.
+func TestFinalizeAndVoidEnqueueWebhooks(t *testing.T) {
+	e := newEnv(t, invoice.Options{})
+	_, err := outbox.NewEndpoints(e.pool, true).Create(ctx, e.tenant, "https://hooks.example.com/metra", outbox.EventTypes)
+	require.NoError(t, err)
+	count := func(eventType string) int {
+		var n int
+		require.NoError(t, e.pool.QueryRow(ctx, `SELECT count(*) FROM outbox_messages m JOIN webhook_deliveries d ON d.message_id = m.id WHERE m.event_type = $1`, eventType).Scan(&n))
+		return n
+	}
+
+	e.usage(t)
+	draft := e.draft(t, nil)
+	_, err = e.invoices.Finalize(ctx, e.tenant, draft.ID, "")
+	require.ErrorIs(t, err, invoice.ErrRollupsBehind)
+	assert.Zero(t, count(outbox.EventInvoiceFinalized), "a refused finalize sends nothing")
+
+	e.rollUp(t)
+	inv, err := e.invoices.Finalize(ctx, e.tenant, draft.ID, "")
+	require.NoError(t, err)
+	_, err = e.invoices.Finalize(ctx, e.tenant, draft.ID, "")
+	require.NoError(t, err)
+	assert.Equal(t, 1, count(outbox.EventInvoiceFinalized), "one message, even when finalize is repeated")
+
+	_, err = e.invoices.Void(ctx, e.tenant, inv.ID, "test")
+	require.NoError(t, err)
+	_, err = e.invoices.Void(ctx, e.tenant, inv.ID, "test")
+	require.NoError(t, err)
+	assert.Equal(t, 1, count(outbox.EventInvoiceVoided))
+
+	var body string
+	require.NoError(t, e.pool.QueryRow(ctx, `SELECT body FROM outbox_messages WHERE event_type = $1`, outbox.EventInvoiceVoided).Scan(&body))
+	assert.Contains(t, body, inv.ID.String())
+	assert.Contains(t, body, `"reason":"test"`)
 }

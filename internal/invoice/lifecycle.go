@@ -19,6 +19,7 @@ import (
 	"github.com/untamedbilal/metra/internal/ingest"
 	"github.com/untamedbilal/metra/internal/invoice/invoicedb"
 	"github.com/untamedbilal/metra/internal/meter"
+	"github.com/untamedbilal/metra/internal/outbox"
 	"github.com/untamedbilal/metra/internal/platform/validate"
 	"github.com/untamedbilal/metra/internal/rating"
 )
@@ -164,10 +165,19 @@ func (s *Service) Finalize(ctx context.Context, tenantID, id uuid.UUID, expected
 		if err != nil {
 			return err
 		}
-		return q.FinalizeInvoice(ctx, invoicedb.FinalizeInvoiceParams{
+		if err := q.FinalizeInvoice(ctx, invoicedb.FinalizeInvoiceParams{
 			TenantID: tenantID, ID: id, FinalizedAt: &now, CutoffAt: cutoff,
 			TotalMinor: comp.total, ContentHash: comp.hash, Canonical: string(comp.canonical),
+		}); err != nil {
+			return err
+		}
+		// Same transaction: the webhook exists if and only if the invoice
+		// was finalized (FR-WHK-02).
+		_, err = outbox.Enqueue(ctx, tx, tenantID, outbox.EventInvoiceFinalized, webhookInvoice{
+			InvoiceID: id, CustomerID: inv.CustomerExternalID, PeriodStart: inv.PeriodStart, PeriodEnd: inv.PeriodEnd,
+			Currency: inv.Currency, TotalMinor: comp.total, ContentHash: comp.hash, FinalizedAt: &now,
 		})
+		return err
 	})
 	if err != nil && !errors.Is(err, errAlreadyFinal) {
 		return Invoice{}, err
@@ -229,7 +239,19 @@ func (s *Service) Void(ctx context.Context, tenantID, id uuid.UUID, reason strin
 		if inserted == 0 {
 			return nil // already voided
 		}
-		return q.ReleaseClaim(ctx, invoicedb.ReleaseClaimParams{TenantID: tenantID, InvoiceID: id})
+		if err := q.ReleaseClaim(ctx, invoicedb.ReleaseClaimParams{TenantID: tenantID, InvoiceID: id}); err != nil {
+			return err
+		}
+		ext, err := q.GetInvoice(ctx, invoicedb.GetInvoiceParams{TenantID: tenantID, ID: id})
+		if err != nil {
+			return err
+		}
+		_, err = outbox.Enqueue(ctx, tx, tenantID, outbox.EventInvoiceVoided, webhookInvoice{
+			InvoiceID: id, CustomerID: ext.CustomerExternalID, PeriodStart: row.PeriodStart, PeriodEnd: row.PeriodEnd,
+			Currency: ext.Currency, TotalMinor: row.TotalMinor, ContentHash: row.ContentHash,
+			VoidedAt: &voidedAt, Reason: reason, VoidContentHash: hex.EncodeToString(sum[:]),
+		})
+		return err
 	})
 	if err != nil {
 		return Invoice{}, err
@@ -309,4 +331,20 @@ func (s *Service) reconcile(ctx context.Context, tenantID uuid.UUID, inv Invoice
 		return fmt.Errorf("%w: %v", ErrReconciliation, err) //nolint:errorlint // one sentinel to callers
 	}
 	return err
+}
+
+// webhookInvoice is the data of invoice.finalized and invoice.voided
+// webhooks (FR-WHK-01).
+type webhookInvoice struct {
+	InvoiceID       uuid.UUID  `json:"invoice_id"`
+	CustomerID      string     `json:"customer_id"`
+	PeriodStart     time.Time  `json:"period_start"`
+	PeriodEnd       time.Time  `json:"period_end"`
+	Currency        string     `json:"currency"`
+	TotalMinor      int64      `json:"total_minor"`
+	ContentHash     string     `json:"content_hash"`
+	FinalizedAt     *time.Time `json:"finalized_at,omitempty"`
+	VoidedAt        *time.Time `json:"voided_at,omitempty"`
+	Reason          string     `json:"reason,omitempty"`
+	VoidContentHash string     `json:"void_content_hash,omitempty"`
 }
