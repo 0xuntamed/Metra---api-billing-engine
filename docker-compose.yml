@@ -9,6 +9,9 @@ x-metra-env: &metra-env
 services:
   postgres:
     image: postgres:16-alpine
+    # More parallel workers per query keep meter aggregation over large
+    # windows near the NFR-03 target (ADR-0005).
+    command: ["postgres", "-c", "max_parallel_workers_per_gather=6"]
     environment:
       POSTGRES_USER: metra
       POSTGRES_PASSWORD: metra

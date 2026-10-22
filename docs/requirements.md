@@ -815,7 +815,8 @@ flowchart LR
 **Build:** load tests, query tuning, partition maintenance job, rate limiting on the ingest API, chaos tests (kill DB connection mid-batch), documentation, architecture decision records.
 
 **Accept when:**
-- NFR-01 to NFR-03 are measured and published in `docs/benchmarks.md`.
+- NFR-01 to NFR-03 are measured and published in `docs/benchmarks.md`, on representative hardware.
+- If NFR-03 still misses 5 s for any aggregation, the ADR-0005 fallback (option C: drafts read rollups, finalize recomputes from raw) is designed in a new ADR, which includes the FR-AGG-04 change.
 - A chaos test shows no lost and no duplicated events after random failures.
 - README has a 2-minute quick start and an architecture diagram.
 
@@ -865,7 +866,7 @@ Also create a short `CLAUDE.md` in the repo root that says: "The source of truth
 | R-3 | Rollup contention on hot customers | The worker batches by key. Measure in Phase 4. |
 | R-4 | Proration rules differ by business | Keep proration in one function with tests. Make it configurable later. The v1 defaults are in FR-PLN-08 (allowance and commit prorated, tier thresholds not). Confirm them before Phase 2. |
 | R-5 | Tax and legal invoice formats | Out of scope. Provide hooks only. |
-| R-6 | Draft speed from raw events (NFR-03) | Invoices may not read rollups, so 10M jsonb rows must be scanned in under 5 seconds. Measured in Phase 1: `count` and `unique_count` meet it, `sum` and `max` do not yet. The options and the decision needed before Phase 3 are in ADR-0005. |
+| R-6 | Draft speed from raw events (NFR-03) | Invoices may not read rollups, so 10M jsonb rows must be scanned in under 5 seconds. Measured in Phase 1: `count` and `unique_count` meet it, `sum` and `max` do not yet. Decided in ADR-0005: tune parallel workers now (option A), re-measure in Phase 6, and fall back to option C if needed. |
 | Q-1 | Billing period: calendar month only, or anniversary billing? | v1 uses calendar month (UTC). Anniversary billing is a later feature. |
 | Q-2 | Currency: one per tenant | Confirm. Multi-currency is a later feature. |
 

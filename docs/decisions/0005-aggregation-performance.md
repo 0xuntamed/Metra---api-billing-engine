@@ -1,6 +1,6 @@
 # ADR-0005: Meter aggregation performance (NFR-03)
 
-**Status:** **proposed.** Part 1 is done. Part 2 needs a decision before Phase 3.
+**Status:** **accepted** (2026-10-22). Part 1 (query rewrites) is done. Part 2: option A chosen, with option C as the fallback if Phase 6 misses the target.
 **Requirements:** NFR-03, FR-MTR-02, FR-MTR-03, FR-MTR-05, FR-AGG-04, INV-3
 
 ## Context
@@ -39,6 +39,12 @@ Same semantics, guarded by the existing meter tests:
 | **D. Relax NFR-03.** Define it per hardware class, or for a smaller event count. | None. | Changes a requirement. |
 
 **Recommendation: A now, and plan C as the fallback.** A keeps the raw event log as the only input to invoices, which is the core correctness rule. It costs one setting and is already within 0.3–1.3 s of the target on a laptop. If the Phase 6 benchmark on representative hardware still misses 5 s, choose C. It fits the existing design (rollups arrive in Phase 4 anyway) and changes only which data drafts read, not what finalized invoices contain. B adds the most machinery for a gain C also gives.
+
+## Decision, part 2 (accepted): option A, with C as the fallback
+
+- **Now:** `docker-compose.yml` starts Postgres with `max_parallel_workers_per_gather=6`, the value measured above. The default `max_parallel_workers=8` and `max_worker_processes=8` stay as they are.
+- **Production checklist:** set `max_parallel_workers_per_gather` to the database host's cores minus 2, up to 8. Raise `max_parallel_workers` and `max_worker_processes` to match if the host has more than 8 cores.
+- **Phase 6:** re-measure NFR-03 on representative hardware with `metrabench aggregate`. If `sum` or `max` still takes 5 s or more, apply option C: drafts read rollups, and finalize recomputes from raw events and reconciles. That needs a spec change to FR-AGG-04, recorded in a new ADR.
 
 ## Consequences
 
