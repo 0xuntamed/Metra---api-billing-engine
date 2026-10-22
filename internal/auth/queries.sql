@@ -32,3 +32,7 @@ SET revoked_at = COALESCE(revoked_at, now())
 WHERE tenant_id = $1
   AND id = $2
 RETURNING id, tenant_id, name, key_prefix, created_at, revoked_at;
+
+-- name: GetTenant :one
+SELECT * FROM tenants
+WHERE id = $1;

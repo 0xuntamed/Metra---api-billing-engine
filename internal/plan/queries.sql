@@ -98,3 +98,15 @@ JOIN plan_versions v ON v.id = s.plan_version_id
 JOIN plans p ON p.id = v.plan_id
 WHERE s.tenant_id = $1 AND c.external_id = $2
 ORDER BY s.starts_at;
+
+-- name: SubscriptionsInRange :many
+-- A customer's subscriptions that overlap [from_time, to_time).
+SELECT s.id, s.plan_version_id, s.starts_at, s.ends_at, p.key AS plan_key
+FROM subscriptions s
+JOIN customers c ON c.id = s.customer_id
+JOIN plan_versions v ON v.id = s.plan_version_id
+JOIN plans p ON p.id = v.plan_id
+WHERE s.tenant_id = @tenant_id
+  AND c.external_id = @customer_external_id
+  AND tstzrange(s.starts_at, s.ends_at) && tstzrange(@from_time::timestamptz, @to_time::timestamptz)
+ORDER BY s.starts_at;

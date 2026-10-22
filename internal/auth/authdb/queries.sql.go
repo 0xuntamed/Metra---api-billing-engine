@@ -103,6 +103,23 @@ func (q *Queries) CreateTenant(ctx context.Context, arg CreateTenantParams) (Ten
 	return i, err
 }
 
+const getTenant = `-- name: GetTenant :one
+SELECT id, name, currency, created_at FROM tenants
+WHERE id = $1
+`
+
+func (q *Queries) GetTenant(ctx context.Context, id uuid.UUID) (Tenant, error) {
+	row := q.db.QueryRow(ctx, getTenant, id)
+	var i Tenant
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Currency,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const listAPIKeys = `-- name: ListAPIKeys :many
 SELECT id, tenant_id, name, key_prefix, created_at, revoked_at
 FROM api_keys

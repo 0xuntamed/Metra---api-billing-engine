@@ -97,3 +97,20 @@ FROM (
       AND (coalesce(cardinality(@filter_sets::jsonb[]), 0) = 0 OR e.properties @> ANY (@filter_sets::jsonb[]))
     GROUP BY 1
 ) g;
+
+-- name: ListWindowEvents :many
+-- The events an aggregation selects, paged in (occurred_at, id) order. It
+-- shares every condition with the Aggregate* queries, so explain lists
+-- exactly the events behind a line (FR-EXP-02).
+SELECT e.id, e.event_id, e.event_type, e.occurred_at, e.ingested_at, e.properties
+FROM events e
+WHERE e.tenant_id = @tenant_id
+  AND e.customer_external_id = @customer_external_id
+  AND e.event_type = @event_type
+  AND e.occurred_at >= @from_time
+  AND e.occurred_at < @to_time
+  AND (sqlc.narg('cutoff')::timestamptz IS NULL OR e.ingested_at <= sqlc.narg('cutoff')::timestamptz)
+  AND (coalesce(cardinality(@filter_sets::jsonb[]), 0) = 0 OR e.properties @> ANY (@filter_sets::jsonb[]))
+  AND (e.occurred_at, e.id) > (@after_occurred_at::timestamptz, @after_id::uuid)
+ORDER BY e.occurred_at, e.id
+LIMIT @page_limit;

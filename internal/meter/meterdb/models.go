@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 )
 
 type ApiKey struct {
@@ -58,6 +59,57 @@ type EventsDefault struct {
 	IngestedAt         time.Time
 	Properties         []byte
 	PayloadHash        []byte
+}
+
+type Invoice struct {
+	ID          uuid.UUID
+	TenantID    uuid.UUID
+	CustomerID  uuid.UUID
+	PeriodStart time.Time
+	PeriodEnd   time.Time
+	Status      string
+	Currency    string
+	CutoffAt    time.Time
+	TotalMinor  int64
+	ContentHash string
+	Canonical   string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	FinalizedAt *time.Time
+}
+
+type InvoiceLine struct {
+	ID            uuid.UUID
+	TenantID      uuid.UUID
+	InvoiceID     uuid.UUID
+	Position      int32
+	Kind          string
+	Description   string
+	PartStart     time.Time
+	PartEnd       time.Time
+	PlanVersionID uuid.UUID
+	ComponentID   *uuid.UUID
+	MeterKey      *string
+	Quantity      decimal.Decimal
+	PriorQuantity *decimal.Decimal
+	AmountMinor   int64
+	Lineage       []byte
+	Steps         []byte
+}
+
+type InvoiceVoid struct {
+	InvoiceID   uuid.UUID
+	TenantID    uuid.UUID
+	VoidedAt    time.Time
+	Reason      string
+	ContentHash string
+}
+
+type LiveInvoice struct {
+	TenantID    uuid.UUID
+	CustomerID  uuid.UUID
+	PeriodStart time.Time
+	InvoiceID   uuid.UUID
 }
 
 type Meter struct {

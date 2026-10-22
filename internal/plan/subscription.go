@@ -203,3 +203,42 @@ func fromView(r plandb.GetSubscriptionViewRow) Subscription {
 		CreatedAt:          r.CreatedAt,
 	}
 }
+
+// Part is the stretch [Start, End) of a period covered by one subscription,
+// with the plan version that prices it (FR-PLN-07).
+type Part struct {
+	Start, End     time.Time
+	SubscriptionID uuid.UUID
+	Version        Version
+}
+
+// PartsInPeriod returns the customer's subscriptions clipped to [from, to),
+// by start time. Gaps between subscriptions are not billed.
+func (s *Service) PartsInPeriod(ctx context.Context, tenantID uuid.UUID, customerExternalID string, from, to time.Time) ([]Part, error) {
+	rows, err := s.q.SubscriptionsInRange(ctx, plandb.SubscriptionsInRangeParams{
+		TenantID: tenantID, CustomerExternalID: customerExternalID, FromTime: from, ToTime: to,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("subscriptions in range: %w", err)
+	}
+	parts := make([]Part, 0, len(rows))
+	for _, r := range rows {
+		row, err := s.q.GetPlanVersionByID(ctx, plandb.GetPlanVersionByIDParams{TenantID: tenantID, ID: r.PlanVersionID})
+		if err != nil {
+			return nil, fmt.Errorf("plan version %s: %w", r.PlanVersionID, err)
+		}
+		v, err := s.loadVersion(ctx, s.q, tenantID, r.PlanKey, row)
+		if err != nil {
+			return nil, err
+		}
+		p := Part{Start: r.StartsAt, End: to, SubscriptionID: r.ID, Version: v}
+		if p.Start.Before(from) {
+			p.Start = from
+		}
+		if r.EndsAt != nil && r.EndsAt.Before(to) {
+			p.End = *r.EndsAt
+		}
+		parts = append(parts, p)
+	}
+	return parts, nil
+}

@@ -2,16 +2,14 @@ package ingest
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/untamedbilal/metra/internal/canonjson"
 	"github.com/untamedbilal/metra/internal/ingest/ingestdb"
+	"github.com/untamedbilal/metra/internal/platform/pagecursor"
 	"github.com/untamedbilal/metra/internal/platform/validate"
 )
 
@@ -63,7 +61,7 @@ func (s *Service) List(ctx context.Context, tenantID uuid.UUID, p ListParams) (P
 	afterAt, afterID := p.From, uuid.Nil
 	if p.Cursor != "" {
 		var err error
-		if afterAt, afterID, err = decodeCursor(p.Cursor); err != nil {
+		if afterAt, afterID, err = pagecursor.Decode(p.Cursor); err != nil {
 			return Page{}, validate.Errorf("cursor", "is not valid")
 		}
 	}
@@ -85,7 +83,7 @@ func (s *Service) List(ctx context.Context, tenantID uuid.UUID, p ListParams) (P
 	if len(rows) > p.Limit {
 		rows = rows[:p.Limit]
 		last := rows[len(rows)-1]
-		page.NextCursor = encodeCursor(last.OccurredAt, last.ID)
+		page.NextCursor = pagecursor.Encode(last.OccurredAt, last.ID)
 	}
 	page.Events = make([]StoredEvent, len(rows))
 	for i, r := range rows {
@@ -100,27 +98,4 @@ func (s *Service) List(ctx context.Context, tenantID uuid.UUID, p ListParams) (P
 		}
 	}
 	return page, nil
-}
-
-// A cursor is the position of the last row of a page. It is opaque to
-// clients: base64url of "<canonical time>|<uuid>".
-func encodeCursor(at time.Time, id uuid.UUID) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(canonjson.FormatTime(at) + "|" + id.String()))
-}
-
-func decodeCursor(s string) (time.Time, uuid.UUID, error) {
-	b, err := base64.RawURLEncoding.DecodeString(s)
-	if err != nil {
-		return time.Time{}, uuid.Nil, err
-	}
-	at, id, ok := strings.Cut(string(b), "|")
-	if !ok {
-		return time.Time{}, uuid.Nil, fmt.Errorf("cursor: missing separator")
-	}
-	t, err := time.Parse(time.RFC3339Nano, at)
-	if err != nil {
-		return time.Time{}, uuid.Nil, err
-	}
-	u, err := uuid.Parse(id)
-	return t, u, err
 }

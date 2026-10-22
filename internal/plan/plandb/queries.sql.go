@@ -570,3 +570,62 @@ func (q *Queries) PublishPlanVersion(ctx context.Context, arg PublishPlanVersion
 	)
 	return i, err
 }
+
+const subscriptionsInRange = `-- name: SubscriptionsInRange :many
+SELECT s.id, s.plan_version_id, s.starts_at, s.ends_at, p.key AS plan_key
+FROM subscriptions s
+JOIN customers c ON c.id = s.customer_id
+JOIN plan_versions v ON v.id = s.plan_version_id
+JOIN plans p ON p.id = v.plan_id
+WHERE s.tenant_id = $1
+  AND c.external_id = $2
+  AND tstzrange(s.starts_at, s.ends_at) && tstzrange($3::timestamptz, $4::timestamptz)
+ORDER BY s.starts_at
+`
+
+type SubscriptionsInRangeParams struct {
+	TenantID           uuid.UUID
+	CustomerExternalID string
+	FromTime           time.Time
+	ToTime             time.Time
+}
+
+type SubscriptionsInRangeRow struct {
+	ID            uuid.UUID
+	PlanVersionID uuid.UUID
+	StartsAt      time.Time
+	EndsAt        *time.Time
+	PlanKey       string
+}
+
+// A customer's subscriptions that overlap [from_time, to_time).
+func (q *Queries) SubscriptionsInRange(ctx context.Context, arg SubscriptionsInRangeParams) ([]SubscriptionsInRangeRow, error) {
+	rows, err := q.db.Query(ctx, subscriptionsInRange,
+		arg.TenantID,
+		arg.CustomerExternalID,
+		arg.FromTime,
+		arg.ToTime,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SubscriptionsInRangeRow
+	for rows.Next() {
+		var i SubscriptionsInRangeRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PlanVersionID,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.PlanKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

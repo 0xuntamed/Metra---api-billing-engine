@@ -186,3 +186,15 @@ func PrincipalFrom(ctx context.Context) (Principal, bool) {
 	p, ok := ctx.Value(principalKey{}).(Principal)
 	return p, ok
 }
+
+// GetTenant returns a tenant by ID.
+func (s *Service) GetTenant(ctx context.Context, id uuid.UUID) (Tenant, error) {
+	row, err := s.q.GetTenant(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Tenant{}, ErrNotFound
+	}
+	if err != nil {
+		return Tenant{}, fmt.Errorf("get tenant: %w", err)
+	}
+	return Tenant(row), nil
+}

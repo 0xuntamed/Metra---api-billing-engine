@@ -2,6 +2,7 @@ package meter
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/untamedbilal/metra/internal/meter/meterdb"
+	"github.com/untamedbilal/metra/internal/platform/pagecursor"
 	"github.com/untamedbilal/metra/internal/platform/validate"
 )
 
@@ -97,4 +99,59 @@ func valueParams(tenantID uuid.UUID, m Meter, w Window, sets [][]byte) meterdb.A
 		Cutoff:             w.Cutoff,
 		FilterSets:         sets,
 	}
+}
+
+// WindowEvent is one event behind an aggregation.
+type WindowEvent struct {
+	ID         uuid.UUID
+	EventID    string
+	EventType  string
+	OccurredAt time.Time
+	IngestedAt time.Time
+	Properties json.RawMessage
+}
+
+// ListEvents pages through exactly the events Aggregate selects for m over
+// w, in (occurred_at, id) order (FR-EXP-02). cursor is the next cursor of
+// the previous page, or empty; the returned cursor is empty on the last page.
+func (s *Service) ListEvents(ctx context.Context, tenantID uuid.UUID, m Meter, w Window, cursor string, limit int) ([]WindowEvent, string, error) {
+	if limit < 1 || limit > 1000 {
+		return nil, "", validate.Errorf("limit", "must be 1 to 1000")
+	}
+	sets, err := filterSets(m.Filters)
+	if err != nil {
+		return nil, "", fmt.Errorf("list %s: %w", m.Key, err)
+	}
+	afterAt, afterID := w.From, uuid.Nil
+	if cursor != "" {
+		if afterAt, afterID, err = pagecursor.Decode(cursor); err != nil {
+			return nil, "", validate.Errorf("cursor", "is not valid")
+		}
+	}
+	rows, err := s.q.ListWindowEvents(ctx, meterdb.ListWindowEventsParams{
+		TenantID:           tenantID,
+		CustomerExternalID: w.CustomerExternalID,
+		EventType:          m.EventType,
+		FromTime:           w.From,
+		ToTime:             w.To,
+		Cutoff:             w.Cutoff,
+		FilterSets:         sets,
+		AfterOccurredAt:    afterAt,
+		AfterID:            afterID,
+		PageLimit:          int32(limit + 1), //nolint:gosec // limit is at most 1000
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("list %s: %w", m.Key, err)
+	}
+	next := ""
+	if len(rows) > limit {
+		rows = rows[:limit]
+		next = pagecursor.Encode(rows[limit-1].OccurredAt, rows[limit-1].ID)
+	}
+	out := make([]WindowEvent, len(rows))
+	for i, r := range rows {
+		out[i] = WindowEvent{ID: r.ID, EventID: r.EventID, EventType: r.EventType,
+			OccurredAt: r.OccurredAt, IngestedAt: r.IngestedAt, Properties: r.Properties}
+	}
+	return out, next, nil
 }

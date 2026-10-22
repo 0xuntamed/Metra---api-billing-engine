@@ -24,6 +24,8 @@ func TestLoadDefaults(t *testing.T) {
 	assert.Equal(t, ":8080", cfg.HTTPAddr)
 	assert.Equal(t, slog.LevelInfo, cfg.LogLevel)
 	assert.Equal(t, 15*time.Second, cfg.ShutdownTimeout)
+	assert.Equal(t, 5*time.Second, cfg.SettleDelay)
+	assert.Equal(t, 24*time.Hour, cfg.FinalizeGrace)
 }
 
 func TestLoadOverrides(t *testing.T) {

@@ -346,3 +346,81 @@ func (q *Queries) ListMeters(ctx context.Context, tenantID uuid.UUID) ([]Meter, 
 	}
 	return items, nil
 }
+
+const listWindowEvents = `-- name: ListWindowEvents :many
+SELECT e.id, e.event_id, e.event_type, e.occurred_at, e.ingested_at, e.properties
+FROM events e
+WHERE e.tenant_id = $1
+  AND e.customer_external_id = $2
+  AND e.event_type = $3
+  AND e.occurred_at >= $4
+  AND e.occurred_at < $5
+  AND ($6::timestamptz IS NULL OR e.ingested_at <= $6::timestamptz)
+  AND (coalesce(cardinality($7::jsonb[]), 0) = 0 OR e.properties @> ANY ($7::jsonb[]))
+  AND (e.occurred_at, e.id) > ($8::timestamptz, $9::uuid)
+ORDER BY e.occurred_at, e.id
+LIMIT $10
+`
+
+type ListWindowEventsParams struct {
+	TenantID           uuid.UUID
+	CustomerExternalID string
+	EventType          string
+	FromTime           time.Time
+	ToTime             time.Time
+	Cutoff             *time.Time
+	FilterSets         [][]byte
+	AfterOccurredAt    time.Time
+	AfterID            uuid.UUID
+	PageLimit          int32
+}
+
+type ListWindowEventsRow struct {
+	ID         uuid.UUID
+	EventID    string
+	EventType  string
+	OccurredAt time.Time
+	IngestedAt time.Time
+	Properties []byte
+}
+
+// The events an aggregation selects, paged in (occurred_at, id) order. It
+// shares every condition with the Aggregate* queries, so explain lists
+// exactly the events behind a line (FR-EXP-02).
+func (q *Queries) ListWindowEvents(ctx context.Context, arg ListWindowEventsParams) ([]ListWindowEventsRow, error) {
+	rows, err := q.db.Query(ctx, listWindowEvents,
+		arg.TenantID,
+		arg.CustomerExternalID,
+		arg.EventType,
+		arg.FromTime,
+		arg.ToTime,
+		arg.Cutoff,
+		arg.FilterSets,
+		arg.AfterOccurredAt,
+		arg.AfterID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWindowEventsRow
+	for rows.Next() {
+		var i ListWindowEventsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.EventID,
+			&i.EventType,
+			&i.OccurredAt,
+			&i.IngestedAt,
+			&i.Properties,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

@@ -116,9 +116,9 @@ type Line struct {
 // Step is one step of a line's calculation. Values are exact: a decimal
 // when it terminates, else a fraction such as "1000000/3".
 type Step struct {
-	Name   string
-	Detail string
-	Value  string
+	Name   string `json:"name"`
+	Detail string `json:"detail"`
+	Value  string `json:"value"`
 }
 
 // Result is a rated period: lines in order, and their sum (MR-4).
