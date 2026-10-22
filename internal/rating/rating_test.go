@@ -142,12 +142,12 @@ func TestTierBoundaries(t *testing.T) {
 		{rating.Graduated, "200", 15000},
 		{rating.Graduated, "250", 15500},
 		{rating.Volume, "0", 0},
-		{rating.Volume, "100", 10000},    // exactly up_to: lower tier
-		{rating.Volume, "100.5", 5025},   // just above: next tier for all units
-		{rating.Volume, "200", 10000},    // 200 x 0.5
-		{rating.Volume, "1000", 10000},   // open tier: 1000 x 0.1
-		{rating.Graduated, "-50", 0},     // billable is never negative (8.2)
-		{rating.Volume, "0.000001", 0},   // a millionth of a cent rounds to 0
+		{rating.Volume, "100", 10000},  // exactly up_to: lower tier
+		{rating.Volume, "100.5", 5025}, // just above: next tier for all units
+		{rating.Volume, "200", 10000},  // 200 x 0.5
+		{rating.Volume, "1000", 10000}, // open tier: 1000 x 0.1
+		{rating.Graduated, "-50", 0},   // billable is never negative (8.2)
+		{rating.Volume, "0.000001", 0}, // a millionth of a cent rounds to 0
 		{rating.Graduated, "100.004", 10000},
 		{rating.Graduated, "100.01", 10000}, // 10000.5 cents: half to even
 		{rating.Graduated, "100.03", 10002}, // 10001.5 cents: half to even
@@ -264,10 +264,10 @@ func TestSplitPeriod(t *testing.T) {
 		got = append(got, row{l.Kind, l.PlanVersionID, l.AmountMinor})
 	}
 	assert.Equal(t, []row{
-		{rating.LineFlat, "plan-a", 1000},  // 31 x 10/31
-		{rating.LineUsage, "plan-a", 500},  // allowance 3100 x 10/31 = 1000; (1500 - 1000) x 0.01
-		{rating.LineFlat, "plan-b", 4200},  // 62 x 21/31
-		{rating.LineUsage, "plan-b", 200},  // tiers not prorated: 100 x 0.01 + 1000 x 0.001
+		{rating.LineFlat, "plan-a", 1000},    // 31 x 10/31
+		{rating.LineUsage, "plan-a", 500},    // allowance 3100 x 10/31 = 1000; (1500 - 1000) x 0.01
+		{rating.LineFlat, "plan-b", 4200},    // 62 x 21/31
+		{rating.LineUsage, "plan-b", 200},    // tiers not prorated: 100 x 0.01 + 1000 x 0.001
 		{rating.LineMinimum, "plan-b", 1900}, // commit 31 x 21/31 = 21.00, minus 2.00 of usage
 	}, got)
 	assert.Equal(t, octFrom, res.Lines[0].PartStart)

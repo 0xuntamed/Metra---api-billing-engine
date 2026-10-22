@@ -32,32 +32,38 @@ func TestValidateRejects(t *testing.T) {
 	}
 
 	cases := map[string]func(c *rating.Component){
-		"empty name":             func(c *rating.Component) { c.Name = "" },
-		"control char name":      func(c *rating.Component) { c.Name = "a\tb" },
-		"long name":              func(c *rating.Component) { c.Name = strings.Repeat("n", 101) },
-		"unknown model":          func(c *rating.Component) { c.Model = "tiered" },
-		"no meter":               func(c *rating.Component) { c.MeterKey = "" },
-		"negative included":      func(c *rating.Component) { c.Included = d("-1") },
-		"no tiers":               func(c *rating.Component) { c.Tiers = nil },
-		"last tier closed":       func(c *rating.Component) { c.Tiers[2].UpTo = dp("30000000") },
-		"middle tier open":       func(c *rating.Component) { c.Tiers[1].UpTo = nil },
-		"up_to not increasing":   func(c *rating.Component) { c.Tiers[1].UpTo = dp("5000000") },
-		"up_to zero":             func(c *rating.Component) { c.Tiers[0].UpTo = dp("0") },
-		"negative tier price":    func(c *rating.Component) { c.Tiers[0].UnitPrice = d("-0.1") },
-		"too precise price":      func(c *rating.Component) { c.Tiers[0].UnitPrice = d("0.0000000000001") },
-		"too many tiers":         func(c *rating.Component) { c.Tiers = manyTiers },
-		"tiers with unit price":  func(c *rating.Component) { c.UnitPrice = d("1") },
-		"tiered with amount":     func(c *rating.Component) { c.Amount = d("1") },
-		"per_unit with tiers":    func(c *rating.Component) { c.Model = rating.PerUnit },
-		"negative unit price":    func(c *rating.Component) { c.Model, c.Tiers, c.UnitPrice = rating.PerUnit, nil, d("-1") },
-		"flat with meter":        func(c *rating.Component) { c.Model, c.Tiers, c.Amount = rating.Flat, nil, d("1") },
-		"flat with included":     func(c *rating.Component) { *c = rating.Component{ID: "f", Name: "f", Model: rating.Flat, Included: d("1")} },
-		"flat negative":          func(c *rating.Component) { *c = rating.Component{ID: "f", Name: "f", Model: rating.Flat, Amount: d("-1")} },
-		"flat with tiers":        func(c *rating.Component) { c.Model, c.MeterKey = rating.Flat, "" },
-		"flat with unit price":   func(c *rating.Component) { *c = rating.Component{ID: "f", Name: "f", Model: rating.Flat, UnitPrice: d("1")} },
-		"huge price":             func(c *rating.Component) { c.Tiers[0].UnitPrice = d("1000000000000000") },
-		"too precise included":   func(c *rating.Component) { c.Included = d("0.0000000000001") },
-		"long meter key":         func(c *rating.Component) { c.MeterKey = strings.Repeat("m", 65) },
+		"empty name":            func(c *rating.Component) { c.Name = "" },
+		"control char name":     func(c *rating.Component) { c.Name = "a\tb" },
+		"long name":             func(c *rating.Component) { c.Name = strings.Repeat("n", 101) },
+		"unknown model":         func(c *rating.Component) { c.Model = "tiered" },
+		"no meter":              func(c *rating.Component) { c.MeterKey = "" },
+		"negative included":     func(c *rating.Component) { c.Included = d("-1") },
+		"no tiers":              func(c *rating.Component) { c.Tiers = nil },
+		"last tier closed":      func(c *rating.Component) { c.Tiers[2].UpTo = dp("30000000") },
+		"middle tier open":      func(c *rating.Component) { c.Tiers[1].UpTo = nil },
+		"up_to not increasing":  func(c *rating.Component) { c.Tiers[1].UpTo = dp("5000000") },
+		"up_to zero":            func(c *rating.Component) { c.Tiers[0].UpTo = dp("0") },
+		"negative tier price":   func(c *rating.Component) { c.Tiers[0].UnitPrice = d("-0.1") },
+		"too precise price":     func(c *rating.Component) { c.Tiers[0].UnitPrice = d("0.0000000000001") },
+		"too many tiers":        func(c *rating.Component) { c.Tiers = manyTiers },
+		"tiers with unit price": func(c *rating.Component) { c.UnitPrice = d("1") },
+		"tiered with amount":    func(c *rating.Component) { c.Amount = d("1") },
+		"per_unit with tiers":   func(c *rating.Component) { c.Model = rating.PerUnit },
+		"negative unit price":   func(c *rating.Component) { c.Model, c.Tiers, c.UnitPrice = rating.PerUnit, nil, d("-1") },
+		"flat with meter":       func(c *rating.Component) { c.Model, c.Tiers, c.Amount = rating.Flat, nil, d("1") },
+		"flat with included": func(c *rating.Component) {
+			*c = rating.Component{ID: "f", Name: "f", Model: rating.Flat, Included: d("1")}
+		},
+		"flat negative": func(c *rating.Component) {
+			*c = rating.Component{ID: "f", Name: "f", Model: rating.Flat, Amount: d("-1")}
+		},
+		"flat with tiers": func(c *rating.Component) { c.Model, c.MeterKey = rating.Flat, "" },
+		"flat with unit price": func(c *rating.Component) {
+			*c = rating.Component{ID: "f", Name: "f", Model: rating.Flat, UnitPrice: d("1")}
+		},
+		"huge price":           func(c *rating.Component) { c.Tiers[0].UnitPrice = d("1000000000000000") },
+		"too precise included": func(c *rating.Component) { c.Included = d("0.0000000000001") },
+		"long meter key":       func(c *rating.Component) { c.MeterKey = strings.Repeat("m", 65) },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
