@@ -74,6 +74,9 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, log *slog.Logger,
 		writeError(w, http.StatusNotFound, codeNotFound, err.Error(), nil)
 	case invoiceConflictCode(err) != "":
 		writeError(w, http.StatusConflict, invoiceConflictCode(err), err.Error(), nil)
+	case errors.Is(err, invoice.ErrReconciliation):
+		// The service has logged the alert (INV-3b).
+		writeError(w, http.StatusInternalServerError, "reconciliation_failed", err.Error(), nil)
 	case errors.Is(err, invoice.ErrLineageMismatch):
 		// The service has logged the alert (FR-EXP-03).
 		writeError(w, http.StatusInternalServerError, "lineage_mismatch", err.Error(), nil)
@@ -123,6 +126,7 @@ func invoiceConflictCode(err error) string {
 		"hash_mismatch":    invoice.ErrHashMismatch,
 		"draft_stale":      invoice.ErrDraftStale,
 		"not_finalized":    invoice.ErrNotFinalized,
+		"rollups_behind":   invoice.ErrRollupsBehind,
 	} {
 		if errors.Is(err, target) {
 			return code

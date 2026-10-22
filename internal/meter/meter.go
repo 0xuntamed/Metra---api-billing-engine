@@ -268,3 +268,8 @@ func filterSets(filters []byte) ([][]byte, error) {
 	}
 	return out, nil
 }
+
+// FilterSets returns m's filters in the form every event query tests with
+// one jsonb containment per row (ADR-0005). The aggregator and the rollup
+// check use it, so all of them select exactly the same events.
+func FilterSets(m Meter) ([][]byte, error) { return filterSets(m.Filters) }

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 
+	"github.com/untamedbilal/metra/internal/aggregate"
 	"github.com/untamedbilal/metra/internal/auth"
 	"github.com/untamedbilal/metra/internal/customer"
 	"github.com/untamedbilal/metra/internal/invoice/invoicedb"
@@ -40,6 +41,12 @@ var (
 	// ErrLineageMismatch means the events behind a line no longer aggregate
 	// to its quantity (FR-EXP-03). It is an alert, never expected.
 	ErrLineageMismatch = errors.New("invoice: the line's events no longer aggregate to its quantity")
+	// ErrRollupsBehind means finalize must wait for the aggregator (INV-3a).
+	// Retryable, not an alert.
+	ErrRollupsBehind = aggregate.ErrRollupsBehind
+	// ErrReconciliation means rollups disagree with raw events, so finalize
+	// refuses (INV-3b). It is an alert.
+	ErrReconciliation = errors.New("invoice: rollups do not match raw events; finalize refused")
 )
 
 const (
@@ -147,6 +154,7 @@ type Service struct {
 	customers *customer.Service
 	plans     *plan.Service
 	meters    *meter.Service
+	checker   *aggregate.Checker
 	settle    time.Duration
 	grace     time.Duration
 	now       func() time.Time
@@ -161,6 +169,7 @@ func NewService(pool *pgxpool.Pool, opts Options) *Service {
 		customers: customer.NewService(pool),
 		plans:     plan.NewService(pool),
 		meters:    meter.NewService(pool),
+		checker:   aggregate.NewChecker(pool),
 		settle:    5 * time.Second,
 		grace:     24 * time.Hour,
 		now:       time.Now,

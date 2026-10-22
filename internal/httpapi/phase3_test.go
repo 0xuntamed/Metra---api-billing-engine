@@ -82,6 +82,7 @@ func TestInvoiceLifecycleOverHTTP(t *testing.T) {
 	assert.NotNil(t, ex["next_cursor"])
 	assert.NotEmpty(t, ex["steps"])
 
+	a.rollUp(t)
 	status, fin := a.call(t, http.MethodPost, "/v1/invoices/"+id+"/finalize", key, "")
 	require.Equal(t, http.StatusOK, status, fin)
 	assert.Equal(t, "finalized", fin["status"])

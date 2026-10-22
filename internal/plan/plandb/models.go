@@ -8,8 +8,17 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/shopspring/decimal"
 )
+
+type AggregatorCursor struct {
+	TenantID   uuid.UUID
+	MeterID    uuid.UUID
+	ThroughXid int64
+	ThroughAt  time.Time
+	UpdatedAt  time.Time
+}
 
 type ApiKey struct {
 	ID        uuid.UUID
@@ -39,6 +48,7 @@ type Event struct {
 	IngestedAt         time.Time
 	Properties         []byte
 	PayloadHash        []byte
+	IngestXid          int64
 }
 
 type EventKey struct {
@@ -79,22 +89,23 @@ type Invoice struct {
 }
 
 type InvoiceLine struct {
-	ID            uuid.UUID
-	TenantID      uuid.UUID
-	InvoiceID     uuid.UUID
-	Position      int32
-	Kind          string
-	Description   string
-	PartStart     time.Time
-	PartEnd       time.Time
-	PlanVersionID uuid.UUID
-	ComponentID   *uuid.UUID
-	MeterKey      *string
-	Quantity      decimal.Decimal
-	PriorQuantity *decimal.Decimal
-	AmountMinor   int64
-	Lineage       []byte
-	Steps         []byte
+	ID               uuid.UUID
+	TenantID         uuid.UUID
+	InvoiceID        uuid.UUID
+	Position         int32
+	Kind             string
+	Description      string
+	PartStart        time.Time
+	PartEnd          time.Time
+	PlanVersionID    uuid.UUID
+	ComponentID      *uuid.UUID
+	MeterKey         *string
+	Quantity         decimal.Decimal
+	PriorQuantity    *decimal.Decimal
+	AmountMinor      int64
+	Lineage          []byte
+	Steps            []byte
+	AdjustsInvoiceID *uuid.UUID
 }
 
 type InvoiceVoid struct {
@@ -103,6 +114,15 @@ type InvoiceVoid struct {
 	VoidedAt    time.Time
 	Reason      string
 	ContentHash string
+}
+
+type LatePeriod struct {
+	TenantID           uuid.UUID
+	CustomerExternalID string
+	PeriodStart        time.Time
+	LateEvents         int64
+	FirstSeen          time.Time
+	LastSeen           time.Time
 }
 
 type LiveInvoice struct {
@@ -123,12 +143,40 @@ type Meter struct {
 	CreatedAt     time.Time
 }
 
+type MeterRollup struct {
+	TenantID           uuid.UUID
+	MeterID            uuid.UUID
+	CustomerExternalID string
+	Hour               time.Time
+	EventCount         int64
+	ValueCount         int64
+	SumValue           *decimal.Decimal
+	MaxValue           *decimal.Decimal
+	UniqueCount        *int64
+}
+
+type OutboxMessage struct {
+	ID        uuid.UUID
+	TenantID  uuid.UUID
+	EventType string
+	Body      string
+	CreatedAt time.Time
+}
+
 type Plan struct {
 	ID        uuid.UUID
 	TenantID  uuid.UUID
 	Key       string
 	Name      string
 	CreatedAt time.Time
+}
+
+type PlanLimit struct {
+	PlanVersionID uuid.UUID
+	TenantID      uuid.UUID
+	MeterID       uuid.UUID
+	SoftLimit     *decimal.Decimal
+	HardLimit     *decimal.Decimal
 }
 
 type PlanVersion struct {
@@ -168,4 +216,35 @@ type Tenant struct {
 	Name      string
 	Currency  string
 	CreatedAt time.Time
+}
+
+type ThresholdAlert struct {
+	TenantID           uuid.UUID
+	CustomerExternalID string
+	MeterID            uuid.UUID
+	PeriodStart        time.Time
+	Level              string
+	ReachedAt          time.Time
+}
+
+type WebhookDelivery struct {
+	MessageID     uuid.UUID
+	EndpointID    uuid.UUID
+	TenantID      uuid.UUID
+	Attempts      int32
+	NextAttemptAt time.Time
+	DeliveredAt   *time.Time
+	FailedAt      *time.Time
+	LastStatus    pgtype.Int4
+	LastError     *string
+}
+
+type WebhookEndpoint struct {
+	ID         uuid.UUID
+	TenantID   uuid.UUID
+	Url        string
+	Secret     string
+	Events     []string
+	CreatedAt  time.Time
+	DisabledAt *time.Time
 }

@@ -7,16 +7,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/untamedbilal/metra/internal/aggregate"
 	"github.com/untamedbilal/metra/internal/canonjson"
 	"github.com/untamedbilal/metra/internal/customer"
 	"github.com/untamedbilal/metra/internal/ingest"
 	"github.com/untamedbilal/metra/internal/invoice/invoicedb"
+	"github.com/untamedbilal/metra/internal/meter"
 	"github.com/untamedbilal/metra/internal/platform/validate"
+	"github.com/untamedbilal/metra/internal/rating"
 )
 
 // errAlreadyFinal ends a finalize transaction that lost a race: the
@@ -127,6 +131,9 @@ func (s *Service) Finalize(ctx context.Context, tenantID, id uuid.UUID, expected
 	}
 	if expectedHash != "" && comp.hash != expectedHash {
 		return Invoice{}, ErrHashMismatch
+	}
+	if err := s.reconcile(ctx, tenantID, inv, comp.lines, cutoff); err != nil {
+		return Invoice{}, err
 	}
 
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -266,4 +273,31 @@ func replaceLines(ctx context.Context, q *invoicedb.Queries, tenantID, invoiceID
 		}
 	}
 	return nil
+}
+
+// reconcile is the INV-3 check at finalize: the rollups of the meters this
+// invoice bills must have seen its events and must equal the raw events. A
+// mismatch is an alert; rollups that are merely behind are not.
+func (s *Service) reconcile(ctx context.Context, tenantID uuid.UUID, inv Invoice, lines []Line, cutoff time.Time) error {
+	seen := map[uuid.UUID]bool{}
+	var meters []meter.Meter
+	for _, l := range lines {
+		if l.Kind != string(rating.LineUsage) || l.Lineage == nil || seen[l.Lineage.Meter.ID] {
+			continue
+		}
+		lm := l.Lineage.Meter
+		seen[lm.ID] = true
+		meters = append(meters, meter.Meter{
+			ID: lm.ID, Key: lm.Key, EventType: lm.EventType, Aggregation: meter.Aggregation(lm.Aggregation),
+			ValueProperty: lm.ValueProperty, Filters: lm.Filters,
+		})
+	}
+	err := s.checker.Check(ctx, tenantID, inv.CustomerExternalID, meters, inv.PeriodStart, inv.PeriodEnd, cutoff)
+	if errors.Is(err, aggregate.ErrMismatch) {
+		s.log.ErrorContext(ctx, "rollups do not match raw events; finalize refused",
+			slog.String("alert", "reconciliation_failed"),
+			slog.String("invoice_id", inv.ID.String()), slog.String("error", err.Error()))
+		return fmt.Errorf("%w: %v", ErrReconciliation, err) //nolint:errorlint // one sentinel to callers
+	}
+	return err
 }

@@ -1,8 +1,10 @@
 package invoice_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -59,6 +61,7 @@ func TestFinalizedInvoiceVerifies(t *testing.T) {
 	e.usage(t)
 	draft := e.draft(t, nil)
 
+	e.rollUp(t)
 	inv, err := e.invoices.Finalize(ctx, e.tenant, draft.ID, "")
 	require.NoError(t, err)
 	assert.Equal(t, invoice.StatusFinalized, inv.Status)
@@ -79,6 +82,7 @@ func TestFinalizeTwiceReturnsSameInvoice(t *testing.T) {
 	e := newEnv(t, invoice.Options{})
 	e.usage(t)
 	draft := e.draft(t, nil)
+	e.rollUp(t)
 
 	results := make([]invoice.Invoice, 5)
 	errs := make([]error, 5)
@@ -102,6 +106,7 @@ func TestFinalizeTwiceReturnsSameInvoice(t *testing.T) {
 func TestFinalizedInvoiceIsImmutable(t *testing.T) {
 	e := newEnv(t, invoice.Options{})
 	e.usage(t)
+	e.rollUp(t)
 	inv, err := e.invoices.Finalize(ctx, e.tenant, e.draft(t, nil).ID, "")
 	require.NoError(t, err)
 
@@ -132,6 +137,7 @@ func TestFinalizedInvoiceIsImmutable(t *testing.T) {
 func TestVoidAndReplace(t *testing.T) {
 	e := newEnv(t, invoice.Options{})
 	e.usage(t)
+	e.rollUp(t)
 	inv, err := e.invoices.Finalize(ctx, e.tenant, e.draft(t, nil).ID, "")
 	require.NoError(t, err)
 
@@ -161,6 +167,7 @@ func TestVoidAndReplace(t *testing.T) {
 
 	replacement := e.draft(t, nil)
 	assert.NotEqual(t, inv.ID, replacement.ID)
+	e.rollUp(t)
 	final, err := e.invoices.Finalize(ctx, e.tenant, replacement.ID, "")
 	require.NoError(t, err)
 	assert.Equal(t, invoice.StatusFinalized, final.Status)
@@ -203,6 +210,7 @@ func TestFinalizePinnedToReviewedHash(t *testing.T) {
 
 	// Events arriving after the review do not sneak into a pinned finalize.
 	e.send(t, sepFrom.Add(72*time.Hour), `{"tokens":5}`)
+	e.rollUp(t)
 	inv, err := e.invoices.Finalize(ctx, e.tenant, reviewed.ID, reviewed.ContentHash)
 	require.NoError(t, err)
 	assert.Equal(t, reviewed.ContentHash, inv.ContentHash)
@@ -215,4 +223,43 @@ func TestPinnedFinalizeRefusesADraftFromBeforeTheWatermark(t *testing.T) {
 	stale := e.draft(t, &early)
 	_, err := e.invoices.Finalize(ctx, e.tenant, stale.ID, stale.ContentHash)
 	require.ErrorIs(t, err, invoice.ErrDraftStale)
+}
+
+// Phase 4 acceptance (INV-3a): with the aggregator stopped, finalize waits:
+// rollups_behind, and no alert.
+func TestFinalizeWithStoppedAggregator(t *testing.T) {
+	var logs bytes.Buffer
+	e := newEnv(t, invoice.Options{Logger: slog.New(slog.NewJSONHandler(&logs, nil))})
+	e.usage(t)
+	draft := e.draft(t, nil)
+
+	_, err := e.invoices.Finalize(ctx, e.tenant, draft.ID, "")
+	require.ErrorIs(t, err, invoice.ErrRollupsBehind)
+	assert.NotContains(t, logs.String(), "alert")
+	got, err := e.invoices.Get(ctx, e.tenant, draft.ID)
+	require.NoError(t, err)
+	assert.Equal(t, invoice.StatusDraft, got.Status)
+
+	e.rollUp(t)
+	_, err = e.invoices.Finalize(ctx, e.tenant, draft.ID, "")
+	require.NoError(t, err, "once the aggregator catches up, finalize goes through")
+}
+
+// Phase 4 acceptance (INV-3b): a corrupted rollup makes finalize fail with
+// an alert.
+func TestFinalizeWithCorruptRollup(t *testing.T) {
+	var logs bytes.Buffer
+	e := newEnv(t, invoice.Options{Logger: slog.New(slog.NewJSONHandler(&logs, nil))})
+	e.usage(t)
+	draft := e.draft(t, nil)
+	e.rollUp(t)
+	_, err := e.pool.Exec(ctx, `UPDATE meter_rollups SET sum_value = sum_value + 1 WHERE sum_value IS NOT NULL`)
+	require.NoError(t, err)
+
+	_, err = e.invoices.Finalize(ctx, e.tenant, draft.ID, "")
+	require.ErrorIs(t, err, invoice.ErrReconciliation)
+	assert.Contains(t, logs.String(), `"alert":"reconciliation_failed"`)
+	got, err := e.invoices.Get(ctx, e.tenant, draft.ID)
+	require.NoError(t, err)
+	assert.Equal(t, invoice.StatusDraft, got.Status, "nothing was finalized")
 }

@@ -152,7 +152,7 @@ func (q *Queries) GetInvoice(ctx context.Context, arg GetInvoiceParams) (GetInvo
 }
 
 const getLine = `-- name: GetLine :one
-SELECT id, tenant_id, invoice_id, position, kind, description, part_start, part_end, plan_version_id, component_id, meter_key, quantity, prior_quantity, amount_minor, lineage, steps FROM invoice_lines
+SELECT id, tenant_id, invoice_id, position, kind, description, part_start, part_end, plan_version_id, component_id, meter_key, quantity, prior_quantity, amount_minor, lineage, steps, adjusts_invoice_id FROM invoice_lines
 WHERE tenant_id = $1 AND invoice_id = $2 AND id = $3
 `
 
@@ -182,6 +182,7 @@ func (q *Queries) GetLine(ctx context.Context, arg GetLineParams) (InvoiceLine, 
 		&i.AmountMinor,
 		&i.Lineage,
 		&i.Steps,
+		&i.AdjustsInvoiceID,
 	)
 	return i, err
 }
@@ -363,7 +364,7 @@ func (q *Queries) ListCustomerInvoices(ctx context.Context, arg ListCustomerInvo
 }
 
 const listLines = `-- name: ListLines :many
-SELECT id, tenant_id, invoice_id, position, kind, description, part_start, part_end, plan_version_id, component_id, meter_key, quantity, prior_quantity, amount_minor, lineage, steps FROM invoice_lines
+SELECT id, tenant_id, invoice_id, position, kind, description, part_start, part_end, plan_version_id, component_id, meter_key, quantity, prior_quantity, amount_minor, lineage, steps, adjusts_invoice_id FROM invoice_lines
 WHERE tenant_id = $1 AND invoice_id = $2
 ORDER BY position
 `
@@ -399,6 +400,7 @@ func (q *Queries) ListLines(ctx context.Context, arg ListLinesParams) ([]Invoice
 			&i.AmountMinor,
 			&i.Lineage,
 			&i.Steps,
+			&i.AdjustsInvoiceID,
 		); err != nil {
 			return nil, err
 		}

@@ -12,6 +12,7 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 
+	"github.com/untamedbilal/metra/internal/aggregate"
 	"github.com/untamedbilal/metra/internal/auth"
 	"github.com/untamedbilal/metra/internal/customer"
 	"github.com/untamedbilal/metra/internal/ingest"
@@ -50,6 +51,7 @@ func dp(s string) *decimal.Decimal {
 
 type env struct {
 	pool     *pgxpool.Pool
+	agg      *aggregate.Worker
 	invoices *invoice.Service
 	ingest   *ingest.Service
 	plans    *plan.Service
@@ -73,6 +75,7 @@ func newEnv(t *testing.T, opts invoice.Options) *env {
 	require.NoError(t, err)
 	e := &env{
 		pool:     pool,
+		agg:      aggregate.NewWorker(pool, aggregate.Options{}),
 		invoices: invoice.NewService(pool, opts),
 		// Events in these tests are in the past; the future limit is moot.
 		ingest: ingest.NewService(pool, ingest.Options{}),
@@ -161,4 +164,11 @@ func (e *env) draft(t *testing.T, cutoff *time.Time) invoice.Invoice {
 	inv, err := e.invoices.Draft(ctx, e.tenant, "cus_1", sep, cutoff)
 	require.NoError(t, err)
 	return inv
+}
+
+// rollUp runs one aggregator pass, as the worker would before a finalize:
+// finalize refuses while rollups are behind the invoice (INV-3a).
+func (e *env) rollUp(t *testing.T) {
+	t.Helper()
+	require.NoError(t, e.agg.RunOnce(ctx))
 }

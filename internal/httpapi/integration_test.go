@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/untamedbilal/metra/internal/aggregate"
 	"github.com/untamedbilal/metra/internal/auth"
 	"github.com/untamedbilal/metra/internal/customer"
 	"github.com/untamedbilal/metra/internal/ingest"
@@ -52,6 +53,7 @@ type api struct {
 	srv  *httptest.Server
 	svc  *auth.Service
 	logs *syncBuffer
+	agg  *aggregate.Worker
 }
 
 func newAPI(t *testing.T) *api {
@@ -73,7 +75,7 @@ func newAPI(t *testing.T) *api {
 		DB:       pool,
 	}))
 	t.Cleanup(srv.Close)
-	return &api{srv: srv, svc: svc, logs: logs}
+	return &api{srv: srv, svc: svc, logs: logs, agg: aggregate.NewWorker(pool, aggregate.Options{})}
 }
 
 func (a *api) call(t *testing.T, method, path, key, body string) (int, map[string]any) {
@@ -192,4 +194,10 @@ func TestReadyzWithDatabase(t *testing.T) {
 	status, body := a.call(t, http.MethodGet, "/readyz", "", "")
 	assert.Equal(t, http.StatusOK, status)
 	assert.Equal(t, "ready", body["status"])
+}
+
+// rollUp runs one aggregator pass, as the worker role would (INV-3a).
+func (a *api) rollUp(t *testing.T) {
+	t.Helper()
+	require.NoError(t, a.agg.RunOnce(context.Background()))
 }

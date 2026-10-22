@@ -48,6 +48,7 @@ func explainEnv(t *testing.T, opts invoice.Options) (*env, invoice.Invoice) {
 	}
 	e.send(t, sepMid.Add(time.Hour), `{"user":"u9"}`, `{"tokens":"bad"}`) // missing / invalid values
 
+	e.rollUp(t)
 	inv, err := e.invoices.Finalize(ctx, e.tenant, e.draft(t, nil).ID, "")
 	require.NoError(t, err)
 	return e, inv
