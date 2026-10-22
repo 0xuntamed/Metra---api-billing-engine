@@ -20,13 +20,17 @@ WHERE tenant_id = $1
 -- Aggregations (FR-MTR-02). All four share the same event selection:
 --   * one customer and event type, occurred_at in [from_time, to_time)
 --   * optional cutoff: only events with ingested_at <= cutoff (TL-4)
---   * filters {"prop": [allowed, ...]}: every listed property must be
---     present and equal one of its allowed values (FR-MTR-03). The filter is
---     a query parameter, never spliced into SQL.
+--   * filters (FR-MTR-03): filter_sets holds every combination of one
+--     allowed value per filtered property, as JSON objects; an event matches
+--     when its properties contain one of them. Empty means no filter. The
+--     filter is a query parameter, never spliced into SQL.
 -- Value rules (FR-MTR-05): an event missing value_property is
--- ignored_missing; a present value of the wrong JSON type is
--- ignored_invalid. sum and max take JSON numbers only; unique_count takes
--- strings, numbers, and booleans. CASE guards every cast.
+-- ignored_missing; a present value of the wrong JSON type (JSON null
+-- included) is ignored_invalid. sum and max take JSON numbers only;
+-- unique_count takes strings, numbers, and booleans. CASE guards every cast.
+-- The shapes are tuned for 10M-event windows (ADR-0005): one containment
+-- check per row for filters, counts derived from count(expr) instead of
+-- FILTER clauses, and GROUP BY instead of count(DISTINCT).
 
 -- name: AggregateCount :one
 SELECT count(*)::bigint AS matched
@@ -37,17 +41,16 @@ WHERE e.tenant_id = @tenant_id
   AND e.occurred_at >= @from_time
   AND e.occurred_at < @to_time
   AND (sqlc.narg('cutoff')::timestamptz IS NULL OR e.ingested_at <= sqlc.narg('cutoff')::timestamptz)
-  AND NOT EXISTS (
-      SELECT 1 FROM jsonb_each(@filters::jsonb) AS f (prop, allowed)
-      WHERE NOT (f.allowed @> jsonb_build_array(e.properties -> f.prop)));
+  AND (coalesce(cardinality(@filter_sets::jsonb[]), 0) = 0 OR e.properties @> ANY (@filter_sets::jsonb[]));
 
 -- name: AggregateSum :one
 SELECT
     COALESCE(sum(CASE WHEN jsonb_typeof(e.properties -> @value_property::text) = 'number'
-                      THEN (e.properties ->> @value_property::text)::numeric END), 0)::numeric AS value,
-    count(*) FILTER (WHERE jsonb_typeof(e.properties -> @value_property::text) = 'number')::bigint AS matched,
-    count(*) FILTER (WHERE e.properties -> @value_property::text IS NULL)::bigint AS ignored_missing,
-    count(*) FILTER (WHERE jsonb_typeof(e.properties -> @value_property::text) <> 'number')::bigint AS ignored_invalid
+                      THEN (e.properties -> @value_property::text)::numeric END), 0)::numeric AS value,
+    count(CASE WHEN jsonb_typeof(e.properties -> @value_property::text) = 'number' THEN 1 END)::bigint AS matched,
+    (count(*) - count(e.properties -> @value_property::text))::bigint AS ignored_missing,
+    (count(e.properties -> @value_property::text)
+     - count(CASE WHEN jsonb_typeof(e.properties -> @value_property::text) = 'number' THEN 1 END))::bigint AS ignored_invalid
 FROM events e
 WHERE e.tenant_id = @tenant_id
   AND e.customer_external_id = @customer_external_id
@@ -55,17 +58,16 @@ WHERE e.tenant_id = @tenant_id
   AND e.occurred_at >= @from_time
   AND e.occurred_at < @to_time
   AND (sqlc.narg('cutoff')::timestamptz IS NULL OR e.ingested_at <= sqlc.narg('cutoff')::timestamptz)
-  AND NOT EXISTS (
-      SELECT 1 FROM jsonb_each(@filters::jsonb) AS f (prop, allowed)
-      WHERE NOT (f.allowed @> jsonb_build_array(e.properties -> f.prop)));
+  AND (coalesce(cardinality(@filter_sets::jsonb[]), 0) = 0 OR e.properties @> ANY (@filter_sets::jsonb[]));
 
 -- name: AggregateMax :one
 SELECT
     COALESCE(max(CASE WHEN jsonb_typeof(e.properties -> @value_property::text) = 'number'
-                      THEN (e.properties ->> @value_property::text)::numeric END), 0)::numeric AS value,
-    count(*) FILTER (WHERE jsonb_typeof(e.properties -> @value_property::text) = 'number')::bigint AS matched,
-    count(*) FILTER (WHERE e.properties -> @value_property::text IS NULL)::bigint AS ignored_missing,
-    count(*) FILTER (WHERE jsonb_typeof(e.properties -> @value_property::text) <> 'number')::bigint AS ignored_invalid
+                      THEN (e.properties -> @value_property::text)::numeric END), 0)::numeric AS value,
+    count(CASE WHEN jsonb_typeof(e.properties -> @value_property::text) = 'number' THEN 1 END)::bigint AS matched,
+    (count(*) - count(e.properties -> @value_property::text))::bigint AS ignored_missing,
+    (count(e.properties -> @value_property::text)
+     - count(CASE WHEN jsonb_typeof(e.properties -> @value_property::text) = 'number' THEN 1 END))::bigint AS ignored_invalid
 FROM events e
 WHERE e.tenant_id = @tenant_id
   AND e.customer_external_id = @customer_external_id
@@ -73,24 +75,25 @@ WHERE e.tenant_id = @tenant_id
   AND e.occurred_at >= @from_time
   AND e.occurred_at < @to_time
   AND (sqlc.narg('cutoff')::timestamptz IS NULL OR e.ingested_at <= sqlc.narg('cutoff')::timestamptz)
-  AND NOT EXISTS (
-      SELECT 1 FROM jsonb_each(@filters::jsonb) AS f (prop, allowed)
-      WHERE NOT (f.allowed @> jsonb_build_array(e.properties -> f.prop)));
+  AND (coalesce(cardinality(@filter_sets::jsonb[]), 0) = 0 OR e.properties @> ANY (@filter_sets::jsonb[]));
 
 -- name: AggregateUniqueCount :one
+-- One jsonb lookup per event: group events by value (NULL = missing), then
+-- count the groups. A parallel hash aggregate, unlike count(DISTINCT).
 SELECT
-    count(DISTINCT CASE WHEN jsonb_typeof(e.properties -> @value_property::text) IN ('string', 'number', 'boolean')
-                        THEN e.properties -> @value_property::text END)::numeric AS value,
-    count(*) FILTER (WHERE jsonb_typeof(e.properties -> @value_property::text) IN ('string', 'number', 'boolean'))::bigint AS matched,
-    count(*) FILTER (WHERE e.properties -> @value_property::text IS NULL)::bigint AS ignored_missing,
-    count(*) FILTER (WHERE jsonb_typeof(e.properties -> @value_property::text) NOT IN ('string', 'number', 'boolean'))::bigint AS ignored_invalid
-FROM events e
-WHERE e.tenant_id = @tenant_id
-  AND e.customer_external_id = @customer_external_id
-  AND e.event_type = @event_type
-  AND e.occurred_at >= @from_time
-  AND e.occurred_at < @to_time
-  AND (sqlc.narg('cutoff')::timestamptz IS NULL OR e.ingested_at <= sqlc.narg('cutoff')::timestamptz)
-  AND NOT EXISTS (
-      SELECT 1 FROM jsonb_each(@filters::jsonb) AS f (prop, allowed)
-      WHERE NOT (f.allowed @> jsonb_build_array(e.properties -> f.prop)));
+    count(*) FILTER (WHERE jsonb_typeof(g.v) IN ('string', 'number', 'boolean'))::numeric AS value,
+    COALESCE(sum(g.n) FILTER (WHERE jsonb_typeof(g.v) IN ('string', 'number', 'boolean')), 0)::bigint AS matched,
+    COALESCE(sum(g.n) FILTER (WHERE g.v IS NULL), 0)::bigint AS ignored_missing,
+    COALESCE(sum(g.n) FILTER (WHERE jsonb_typeof(g.v) NOT IN ('string', 'number', 'boolean')), 0)::bigint AS ignored_invalid
+FROM (
+    SELECT e.properties -> @value_property::text AS v, count(*) AS n
+    FROM events e
+    WHERE e.tenant_id = @tenant_id
+      AND e.customer_external_id = @customer_external_id
+      AND e.event_type = @event_type
+      AND e.occurred_at >= @from_time
+      AND e.occurred_at < @to_time
+      AND (sqlc.narg('cutoff')::timestamptz IS NULL OR e.ingested_at <= sqlc.narg('cutoff')::timestamptz)
+      AND (coalesce(cardinality(@filter_sets::jsonb[]), 0) = 0 OR e.properties @> ANY (@filter_sets::jsonb[]))
+    GROUP BY 1
+) g;

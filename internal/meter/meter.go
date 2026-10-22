@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -40,6 +42,8 @@ var (
 const (
 	maxFilterProps  = 20
 	maxFilterValues = 100
+	// maxFilterSets caps the combinations filterSets expands to.
+	maxFilterSets = 1000
 )
 
 var keyRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,63}$`)
@@ -213,5 +217,54 @@ func normalizeFilters(raw json.RawMessage) ([]byte, error) {
 	if err != nil {
 		return nil, validate.Errorf("filters", "%s", err)
 	}
+	if _, err := filterSets(b); err != nil {
+		return nil, err
+	}
 	return b, nil
+}
+
+// filterSets expands canonical filters into every combination of one
+// allowed value per property, each a canonical JSON object. An event matches
+// the filters when its properties contain one of the sets, which Postgres
+// checks with a single jsonb containment per row (ADR-0005). No filters
+// gives no sets.
+func filterSets(filters []byte) ([][]byte, error) {
+	v, err := canonjson.Parse(filters)
+	if err != nil {
+		return nil, err
+	}
+	obj, _ := v.(map[string]any)
+	if len(obj) == 0 {
+		return nil, nil
+	}
+	props := make([]string, 0, len(obj))
+	for p := range obj {
+		props = append(props, p)
+	}
+	slices.Sort(props)
+
+	sets := []map[string]any{{}}
+	for _, p := range props {
+		values, _ := obj[p].([]any)
+		if len(sets)*len(values) > maxFilterSets {
+			return nil, validate.Errorf("filters", "allow at most %d combinations of values", maxFilterSets)
+		}
+		next := make([]map[string]any, 0, len(sets)*len(values))
+		for _, s := range sets {
+			for _, val := range values {
+				c := maps.Clone(s)
+				c[p] = val
+				next = append(next, c)
+			}
+		}
+		sets = next
+	}
+
+	out := make([][]byte, len(sets))
+	for i, s := range sets {
+		if out[i], err = canonjson.Marshal(s); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

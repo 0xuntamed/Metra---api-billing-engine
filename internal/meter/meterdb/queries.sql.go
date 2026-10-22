@@ -23,9 +23,7 @@ WHERE e.tenant_id = $1
   AND e.occurred_at >= $4
   AND e.occurred_at < $5
   AND ($6::timestamptz IS NULL OR e.ingested_at <= $6::timestamptz)
-  AND NOT EXISTS (
-      SELECT 1 FROM jsonb_each($7::jsonb) AS f (prop, allowed)
-      WHERE NOT (f.allowed @> jsonb_build_array(e.properties -> f.prop)))
+  AND (coalesce(cardinality($7::jsonb[]), 0) = 0 OR e.properties @> ANY ($7::jsonb[]))
 `
 
 type AggregateCountParams struct {
@@ -35,20 +33,24 @@ type AggregateCountParams struct {
 	FromTime           time.Time
 	ToTime             time.Time
 	Cutoff             *time.Time
-	Filters            []byte
+	FilterSets         [][]byte
 }
 
 // Aggregations (FR-MTR-02). All four share the same event selection:
 //   - one customer and event type, occurred_at in [from_time, to_time)
 //   - optional cutoff: only events with ingested_at <= cutoff (TL-4)
-//   - filters {"prop": [allowed, ...]}: every listed property must be
-//     present and equal one of its allowed values (FR-MTR-03). The filter is
-//     a query parameter, never spliced into SQL.
+//   - filters (FR-MTR-03): filter_sets holds every combination of one
+//     allowed value per filtered property, as JSON objects; an event matches
+//     when its properties contain one of them. Empty means no filter. The
+//     filter is a query parameter, never spliced into SQL.
 //
 // Value rules (FR-MTR-05): an event missing value_property is
-// ignored_missing; a present value of the wrong JSON type is
-// ignored_invalid. sum and max take JSON numbers only; unique_count takes
-// strings, numbers, and booleans. CASE guards every cast.
+// ignored_missing; a present value of the wrong JSON type (JSON null
+// included) is ignored_invalid. sum and max take JSON numbers only;
+// unique_count takes strings, numbers, and booleans. CASE guards every cast.
+// The shapes are tuned for 10M-event windows (ADR-0005): one containment
+// check per row for filters, counts derived from count(expr) instead of
+// FILTER clauses, and GROUP BY instead of count(DISTINCT).
 func (q *Queries) AggregateCount(ctx context.Context, arg AggregateCountParams) (int64, error) {
 	row := q.db.QueryRow(ctx, aggregateCount,
 		arg.TenantID,
@@ -57,7 +59,7 @@ func (q *Queries) AggregateCount(ctx context.Context, arg AggregateCountParams) 
 		arg.FromTime,
 		arg.ToTime,
 		arg.Cutoff,
-		arg.Filters,
+		arg.FilterSets,
 	)
 	var matched int64
 	err := row.Scan(&matched)
@@ -67,10 +69,11 @@ func (q *Queries) AggregateCount(ctx context.Context, arg AggregateCountParams) 
 const aggregateMax = `-- name: AggregateMax :one
 SELECT
     COALESCE(max(CASE WHEN jsonb_typeof(e.properties -> $1::text) = 'number'
-                      THEN (e.properties ->> $1::text)::numeric END), 0)::numeric AS value,
-    count(*) FILTER (WHERE jsonb_typeof(e.properties -> $1::text) = 'number')::bigint AS matched,
-    count(*) FILTER (WHERE e.properties -> $1::text IS NULL)::bigint AS ignored_missing,
-    count(*) FILTER (WHERE jsonb_typeof(e.properties -> $1::text) <> 'number')::bigint AS ignored_invalid
+                      THEN (e.properties -> $1::text)::numeric END), 0)::numeric AS value,
+    count(CASE WHEN jsonb_typeof(e.properties -> $1::text) = 'number' THEN 1 END)::bigint AS matched,
+    (count(*) - count(e.properties -> $1::text))::bigint AS ignored_missing,
+    (count(e.properties -> $1::text)
+     - count(CASE WHEN jsonb_typeof(e.properties -> $1::text) = 'number' THEN 1 END))::bigint AS ignored_invalid
 FROM events e
 WHERE e.tenant_id = $2
   AND e.customer_external_id = $3
@@ -78,9 +81,7 @@ WHERE e.tenant_id = $2
   AND e.occurred_at >= $5
   AND e.occurred_at < $6
   AND ($7::timestamptz IS NULL OR e.ingested_at <= $7::timestamptz)
-  AND NOT EXISTS (
-      SELECT 1 FROM jsonb_each($8::jsonb) AS f (prop, allowed)
-      WHERE NOT (f.allowed @> jsonb_build_array(e.properties -> f.prop)))
+  AND (coalesce(cardinality($8::jsonb[]), 0) = 0 OR e.properties @> ANY ($8::jsonb[]))
 `
 
 type AggregateMaxParams struct {
@@ -91,7 +92,7 @@ type AggregateMaxParams struct {
 	FromTime           time.Time
 	ToTime             time.Time
 	Cutoff             *time.Time
-	Filters            []byte
+	FilterSets         [][]byte
 }
 
 type AggregateMaxRow struct {
@@ -110,7 +111,7 @@ func (q *Queries) AggregateMax(ctx context.Context, arg AggregateMaxParams) (Agg
 		arg.FromTime,
 		arg.ToTime,
 		arg.Cutoff,
-		arg.Filters,
+		arg.FilterSets,
 	)
 	var i AggregateMaxRow
 	err := row.Scan(
@@ -125,10 +126,11 @@ func (q *Queries) AggregateMax(ctx context.Context, arg AggregateMaxParams) (Agg
 const aggregateSum = `-- name: AggregateSum :one
 SELECT
     COALESCE(sum(CASE WHEN jsonb_typeof(e.properties -> $1::text) = 'number'
-                      THEN (e.properties ->> $1::text)::numeric END), 0)::numeric AS value,
-    count(*) FILTER (WHERE jsonb_typeof(e.properties -> $1::text) = 'number')::bigint AS matched,
-    count(*) FILTER (WHERE e.properties -> $1::text IS NULL)::bigint AS ignored_missing,
-    count(*) FILTER (WHERE jsonb_typeof(e.properties -> $1::text) <> 'number')::bigint AS ignored_invalid
+                      THEN (e.properties -> $1::text)::numeric END), 0)::numeric AS value,
+    count(CASE WHEN jsonb_typeof(e.properties -> $1::text) = 'number' THEN 1 END)::bigint AS matched,
+    (count(*) - count(e.properties -> $1::text))::bigint AS ignored_missing,
+    (count(e.properties -> $1::text)
+     - count(CASE WHEN jsonb_typeof(e.properties -> $1::text) = 'number' THEN 1 END))::bigint AS ignored_invalid
 FROM events e
 WHERE e.tenant_id = $2
   AND e.customer_external_id = $3
@@ -136,9 +138,7 @@ WHERE e.tenant_id = $2
   AND e.occurred_at >= $5
   AND e.occurred_at < $6
   AND ($7::timestamptz IS NULL OR e.ingested_at <= $7::timestamptz)
-  AND NOT EXISTS (
-      SELECT 1 FROM jsonb_each($8::jsonb) AS f (prop, allowed)
-      WHERE NOT (f.allowed @> jsonb_build_array(e.properties -> f.prop)))
+  AND (coalesce(cardinality($8::jsonb[]), 0) = 0 OR e.properties @> ANY ($8::jsonb[]))
 `
 
 type AggregateSumParams struct {
@@ -149,7 +149,7 @@ type AggregateSumParams struct {
 	FromTime           time.Time
 	ToTime             time.Time
 	Cutoff             *time.Time
-	Filters            []byte
+	FilterSets         [][]byte
 }
 
 type AggregateSumRow struct {
@@ -168,7 +168,7 @@ func (q *Queries) AggregateSum(ctx context.Context, arg AggregateSumParams) (Agg
 		arg.FromTime,
 		arg.ToTime,
 		arg.Cutoff,
-		arg.Filters,
+		arg.FilterSets,
 	)
 	var i AggregateSumRow
 	err := row.Scan(
@@ -182,21 +182,22 @@ func (q *Queries) AggregateSum(ctx context.Context, arg AggregateSumParams) (Agg
 
 const aggregateUniqueCount = `-- name: AggregateUniqueCount :one
 SELECT
-    count(DISTINCT CASE WHEN jsonb_typeof(e.properties -> $1::text) IN ('string', 'number', 'boolean')
-                        THEN e.properties -> $1::text END)::numeric AS value,
-    count(*) FILTER (WHERE jsonb_typeof(e.properties -> $1::text) IN ('string', 'number', 'boolean'))::bigint AS matched,
-    count(*) FILTER (WHERE e.properties -> $1::text IS NULL)::bigint AS ignored_missing,
-    count(*) FILTER (WHERE jsonb_typeof(e.properties -> $1::text) NOT IN ('string', 'number', 'boolean'))::bigint AS ignored_invalid
-FROM events e
-WHERE e.tenant_id = $2
-  AND e.customer_external_id = $3
-  AND e.event_type = $4
-  AND e.occurred_at >= $5
-  AND e.occurred_at < $6
-  AND ($7::timestamptz IS NULL OR e.ingested_at <= $7::timestamptz)
-  AND NOT EXISTS (
-      SELECT 1 FROM jsonb_each($8::jsonb) AS f (prop, allowed)
-      WHERE NOT (f.allowed @> jsonb_build_array(e.properties -> f.prop)))
+    count(*) FILTER (WHERE jsonb_typeof(g.v) IN ('string', 'number', 'boolean'))::numeric AS value,
+    COALESCE(sum(g.n) FILTER (WHERE jsonb_typeof(g.v) IN ('string', 'number', 'boolean')), 0)::bigint AS matched,
+    COALESCE(sum(g.n) FILTER (WHERE g.v IS NULL), 0)::bigint AS ignored_missing,
+    COALESCE(sum(g.n) FILTER (WHERE jsonb_typeof(g.v) NOT IN ('string', 'number', 'boolean')), 0)::bigint AS ignored_invalid
+FROM (
+    SELECT e.properties -> $1::text AS v, count(*) AS n
+    FROM events e
+    WHERE e.tenant_id = $2
+      AND e.customer_external_id = $3
+      AND e.event_type = $4
+      AND e.occurred_at >= $5
+      AND e.occurred_at < $6
+      AND ($7::timestamptz IS NULL OR e.ingested_at <= $7::timestamptz)
+      AND (coalesce(cardinality($8::jsonb[]), 0) = 0 OR e.properties @> ANY ($8::jsonb[]))
+    GROUP BY 1
+) g
 `
 
 type AggregateUniqueCountParams struct {
@@ -207,7 +208,7 @@ type AggregateUniqueCountParams struct {
 	FromTime           time.Time
 	ToTime             time.Time
 	Cutoff             *time.Time
-	Filters            []byte
+	FilterSets         [][]byte
 }
 
 type AggregateUniqueCountRow struct {
@@ -217,6 +218,8 @@ type AggregateUniqueCountRow struct {
 	IgnoredInvalid int64
 }
 
+// One jsonb lookup per event: group events by value (NULL = missing), then
+// count the groups. A parallel hash aggregate, unlike count(DISTINCT).
 func (q *Queries) AggregateUniqueCount(ctx context.Context, arg AggregateUniqueCountParams) (AggregateUniqueCountRow, error) {
 	row := q.db.QueryRow(ctx, aggregateUniqueCount,
 		arg.ValueProperty,
@@ -226,7 +229,7 @@ func (q *Queries) AggregateUniqueCount(ctx context.Context, arg AggregateUniqueC
 		arg.FromTime,
 		arg.ToTime,
 		arg.Cutoff,
-		arg.Filters,
+		arg.FilterSets,
 	)
 	var i AggregateUniqueCountRow
 	err := row.Scan(

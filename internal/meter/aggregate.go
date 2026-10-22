@@ -41,6 +41,10 @@ func (s *Service) Aggregate(ctx context.Context, tenantID uuid.UUID, m Meter, w 
 	if !w.From.Before(w.To) {
 		return Usage{}, validate.Errorf("window", "from must be before to")
 	}
+	sets, err := filterSets(m.Filters)
+	if err != nil {
+		return Usage{}, fmt.Errorf("aggregate %s: %w", m.Key, err)
+	}
 
 	switch m.Aggregation {
 	case Count:
@@ -51,26 +55,26 @@ func (s *Service) Aggregate(ctx context.Context, tenantID uuid.UUID, m Meter, w 
 			FromTime:           w.From,
 			ToTime:             w.To,
 			Cutoff:             w.Cutoff,
-			Filters:            m.Filters,
+			FilterSets:         sets,
 		})
 		if err != nil {
 			return Usage{}, fmt.Errorf("aggregate %s: %w", m.Key, err)
 		}
 		return Usage{Value: decimal.NewFromInt(n), Matched: n}, nil
 	case Sum:
-		r, err := s.q.AggregateSum(ctx, valueParams(tenantID, m, w))
+		r, err := s.q.AggregateSum(ctx, valueParams(tenantID, m, w, sets))
 		if err != nil {
 			return Usage{}, fmt.Errorf("aggregate %s: %w", m.Key, err)
 		}
 		return Usage(r), nil
 	case Max:
-		r, err := s.q.AggregateMax(ctx, meterdb.AggregateMaxParams(valueParams(tenantID, m, w)))
+		r, err := s.q.AggregateMax(ctx, meterdb.AggregateMaxParams(valueParams(tenantID, m, w, sets)))
 		if err != nil {
 			return Usage{}, fmt.Errorf("aggregate %s: %w", m.Key, err)
 		}
 		return Usage(r), nil
 	case UniqueCount:
-		r, err := s.q.AggregateUniqueCount(ctx, meterdb.AggregateUniqueCountParams(valueParams(tenantID, m, w)))
+		r, err := s.q.AggregateUniqueCount(ctx, meterdb.AggregateUniqueCountParams(valueParams(tenantID, m, w, sets)))
 		if err != nil {
 			return Usage{}, fmt.Errorf("aggregate %s: %w", m.Key, err)
 		}
@@ -82,7 +86,7 @@ func (s *Service) Aggregate(ctx context.Context, tenantID uuid.UUID, m Meter, w 
 
 // valueParams is the shared parameter set of the sum, max, and unique_count
 // queries; sqlc generates one identical struct per query.
-func valueParams(tenantID uuid.UUID, m Meter, w Window) meterdb.AggregateSumParams {
+func valueParams(tenantID uuid.UUID, m Meter, w Window, sets [][]byte) meterdb.AggregateSumParams {
 	return meterdb.AggregateSumParams{
 		ValueProperty:      m.ValueProperty,
 		TenantID:           tenantID,
@@ -91,6 +95,6 @@ func valueParams(tenantID uuid.UUID, m Meter, w Window) meterdb.AggregateSumPara
 		FromTime:           w.From,
 		ToTime:             w.To,
 		Cutoff:             w.Cutoff,
-		Filters:            m.Filters,
+		FilterSets:         sets,
 	}
 }

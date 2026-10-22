@@ -224,6 +224,10 @@ func TestCreateValidation(t *testing.T) {
 		"filter object value":  func(d *meter.Definition) { d.Filters = json.RawMessage(`{"a":{"b":1}}`) },
 		"filter null value":    func(d *meter.Definition) { d.Filters = json.RawMessage(`{"a":null}`) },
 		"filter nested list":   func(d *meter.Definition) { d.Filters = json.RawMessage(`{"a":[[1]]}`) },
+		"too many combinations": func(d *meter.Definition) {
+			ten := `[0,1,2,3,4,5,6,7,8,9]` // 10^4 combinations > 1000
+			d.Filters = json.RawMessage(`{"a":` + ten + `,"b":` + ten + `,"c":` + ten + `,"d":` + ten + `}`)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := ok
