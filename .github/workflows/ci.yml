@@ -30,3 +30,6 @@ jobs:
       # Integration tests use testcontainers; the runner has Docker.
       - name: Test
         run: make test
+
+      - name: Rating coverage at least 90 %
+        run: make cover-rating

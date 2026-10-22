@@ -2,7 +2,7 @@
 # On Windows without make, run the commands on the right directly.
 TOOL := go tool -modfile=tools/go.mod
 
-.PHONY: build test test-unit lint generate check-generated up down
+.PHONY: build test test-unit cover-rating lint generate check-generated up down
 
 build:
 	go build -o bin/metra ./cmd/metra
@@ -14,6 +14,11 @@ test:
 # Unit tests only, no Docker.
 test-unit:
 	go test -short ./...
+
+# The rating package must keep 90 %+ statement coverage (NFR-10).
+cover-rating:
+	go test -coverprofile=rating.cov ./internal/rating/
+	go tool cover -func=rating.cov | awk '/^total:/ { pct = $$3 + 0; print "internal/rating coverage: " $$3; if (pct < 90) { print "below 90%"; exit 1 } }'
 
 lint:
 	$(TOOL) golangci-lint run ./...
