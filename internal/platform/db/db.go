@@ -4,9 +4,11 @@ package db
 import (
 	"context"
 	"fmt"
+	"time"
 
 	pgxdecimal "github.com/jackc/pgx-shopspring-decimal"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -22,9 +24,16 @@ func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 		// The parse error can echo the URL, which holds a password (NFR-06).
 		return nil, fmt.Errorf("parse database url: invalid connection string")
 	}
-	// Map Postgres numeric to shopspring decimal: exact, never float (MR-1, MR-2).
 	cfg.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
+		// Map Postgres numeric to shopspring decimal: exact, never float
+		// (MR-1, MR-2).
 		pgxdecimal.Register(conn.TypeMap())
+		// Read every timestamptz in UTC, whatever the server's local zone,
+		// so API output and hashes never depend on where Metra runs.
+		conn.TypeMap().RegisterType(&pgtype.Type{
+			Name: "timestamptz", OID: pgtype.TimestamptzOID,
+			Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC},
+		})
 		return nil
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)

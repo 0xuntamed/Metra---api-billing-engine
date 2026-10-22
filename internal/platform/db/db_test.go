@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,6 +29,16 @@ func TestMigrateFromEmpty(t *testing.T) {
 			`SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = $1)`, table).Scan(&exists))
 		assert.True(t, exists, table)
 	}
+}
+
+// Timestamps come back in UTC whatever the process's local zone.
+func TestTimestampsScanAsUTC(t *testing.T) {
+	pool := pgtest.NewDB(t)
+	var got time.Time
+	require.NoError(t, pool.QueryRow(context.Background(),
+		`SELECT '2026-10-11 04:00:00+04'::timestamptz`).Scan(&got))
+	assert.Equal(t, time.UTC, got.Location())
+	assert.Equal(t, "2026-10-11T00:00:00Z", got.Format(time.RFC3339))
 }
 
 func TestOpenRejectsBadURLWithoutEchoingIt(t *testing.T) {
