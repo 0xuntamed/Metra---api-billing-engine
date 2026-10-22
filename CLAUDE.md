@@ -13,6 +13,8 @@ No `make` on the Windows dev machine: run the right-hand side of the Makefile di
 | Lint | `go tool -modfile=tools/go.mod golangci-lint run ./...` |
 | Regenerate sqlc code | `go tool -modfile=tools/go.mod sqlc generate` |
 | Local stack | `docker compose up --build` |
+| Ingest load test (stack up) | `go run ./cmd/metrabench ingest -key <api key>` |
+| Aggregation benchmark | `go run ./cmd/metrabench aggregate -database-url <throwaway db>` |
 
 ## Conventions
 
