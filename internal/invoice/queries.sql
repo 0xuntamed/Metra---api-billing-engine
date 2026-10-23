@@ -91,9 +91,24 @@ WHERE i.tenant_id = $1 AND c.external_id = $2
 ORDER BY i.period_start DESC, i.created_at DESC;
 
 -- name: ListLatePeriods :many
-SELECT period_start FROM late_periods
-WHERE tenant_id = $1 AND customer_external_id = $2 AND period_start < $3
-ORDER BY period_start;
+-- Marked months before period with an event ingested after the latest
+-- cutoff of the customer's finalized, non-voided invoices for that month or
+-- later: each of those has billed the month, or checked it for adjustments,
+-- up to its cutoff (ADR-0009). Months already settled are skipped, so most
+-- month-end stragglers cost nothing after the month's own invoice.
+SELECT lp.period_start FROM late_periods lp
+WHERE lp.tenant_id = @tenant_id AND lp.customer_external_id = @customer_external_id
+  AND lp.period_start < @before
+  AND lp.last_seen > coalesce((
+      SELECT max(i.cutoff_at) FROM invoices i
+      JOIN customers c ON c.id = i.customer_id
+      WHERE i.tenant_id = @tenant_id AND c.tenant_id = @tenant_id
+        AND c.external_id = lp.customer_external_id
+        AND i.period_start >= lp.period_start
+        AND i.status = 'finalized'
+        AND NOT EXISTS (SELECT 1 FROM invoice_voids v WHERE v.tenant_id = @tenant_id AND v.invoice_id = i.id)
+  ), '-infinity'::timestamptz)
+ORDER BY lp.period_start;
 
 -- name: ListBilledAdjustments :many
 -- Adjustment lines already billed against an invoice: on finalized,

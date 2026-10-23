@@ -420,19 +420,34 @@ func (q *Queries) ListCustomerInvoices(ctx context.Context, arg ListCustomerInvo
 }
 
 const listLatePeriods = `-- name: ListLatePeriods :many
-SELECT period_start FROM late_periods
-WHERE tenant_id = $1 AND customer_external_id = $2 AND period_start < $3
-ORDER BY period_start
+SELECT lp.period_start FROM late_periods lp
+WHERE lp.tenant_id = $1 AND lp.customer_external_id = $2
+  AND lp.period_start < $3
+  AND lp.last_seen > coalesce((
+      SELECT max(i.cutoff_at) FROM invoices i
+      JOIN customers c ON c.id = i.customer_id
+      WHERE i.tenant_id = $1 AND c.tenant_id = $1
+        AND c.external_id = lp.customer_external_id
+        AND i.period_start >= lp.period_start
+        AND i.status = 'finalized'
+        AND NOT EXISTS (SELECT 1 FROM invoice_voids v WHERE v.tenant_id = $1 AND v.invoice_id = i.id)
+  ), '-infinity'::timestamptz)
+ORDER BY lp.period_start
 `
 
 type ListLatePeriodsParams struct {
 	TenantID           uuid.UUID
 	CustomerExternalID string
-	PeriodStart        time.Time
+	Before             time.Time
 }
 
+// Marked months before period with an event ingested after the latest
+// cutoff of the customer's finalized, non-voided invoices for that month or
+// later: each of those has billed the month, or checked it for adjustments,
+// up to its cutoff (ADR-0009). Months already settled are skipped, so most
+// month-end stragglers cost nothing after the month's own invoice.
 func (q *Queries) ListLatePeriods(ctx context.Context, arg ListLatePeriodsParams) ([]time.Time, error) {
-	rows, err := q.db.Query(ctx, listLatePeriods, arg.TenantID, arg.CustomerExternalID, arg.PeriodStart)
+	rows, err := q.db.Query(ctx, listLatePeriods, arg.TenantID, arg.CustomerExternalID, arg.Before)
 	if err != nil {
 		return nil, err
 	}

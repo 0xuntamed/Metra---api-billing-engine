@@ -46,18 +46,28 @@ ORDER BY occurred_at, id
 LIMIT @page_limit;
 
 -- name: MarkLatePeriods :exec
--- Section 9.3: an event for a month that already has a finalized, non-voided
--- invoice is late. Record the month, in the ingest transaction, so the next
--- invoice adjusts it (FR-INV-10).
-INSERT INTO late_periods (tenant_id, customer_external_id, period_start, late_events)
-SELECT @tenant_id::uuid, l.customer_external_id, l.period_start, count(*)
+-- Section 9.3, ADR-0009: record each month that has already ended when one
+-- of its events arrives, in the ingest transaction, with the latest ingest
+-- time. Drafts and finalizes adjust a marked month when it has events
+-- ingested after the latest cutoff that billed it. Marking does not wait
+-- for the month's invoice to be finalized: an event ingested after the
+-- invoice's cutoff but before its finalize commits would then be in
+-- neither. A finalized month is marked too, whatever the clock says.
+INSERT INTO late_periods (tenant_id, customer_external_id, period_start, late_events, last_seen)
+SELECT @tenant_id::uuid, l.customer_external_id, l.period_start, count(*), now()
 FROM (
     SELECT e.customer_external_id, date_trunc('month', e.occurred_at, 'UTC') AS period_start
     FROM (SELECT unnest(@customer_external_ids::text[]) AS customer_external_id,
                  unnest(@occurred_ats::timestamptz[]) AS occurred_at) e
 ) l
-JOIN customers c ON c.tenant_id = @tenant_id AND c.external_id = l.customer_external_id
-JOIN live_invoices li ON li.tenant_id = @tenant_id AND li.customer_id = c.id AND li.period_start = l.period_start
+WHERE l.period_start < date_trunc('month', now(), 'UTC')
+   OR EXISTS (
+       SELECT 1 FROM customers c
+       JOIN live_invoices li ON li.tenant_id = c.tenant_id AND li.customer_id = c.id
+       WHERE c.tenant_id = @tenant_id AND c.external_id = l.customer_external_id
+         AND li.period_start = l.period_start
+   )
 GROUP BY l.customer_external_id, l.period_start
 ON CONFLICT (tenant_id, customer_external_id, period_start)
-DO UPDATE SET late_events = late_periods.late_events + EXCLUDED.late_events, last_seen = now();
+DO UPDATE SET late_events = late_periods.late_events + EXCLUDED.late_events,
+              last_seen = greatest(late_periods.last_seen, EXCLUDED.last_seen);

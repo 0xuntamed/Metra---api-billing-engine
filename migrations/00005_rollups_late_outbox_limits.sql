@@ -40,8 +40,9 @@ CREATE TABLE meter_rollups (
     PRIMARY KEY (tenant_id, meter_id, customer_external_id, hour)
 );
 
--- Months that already had a finalized invoice when one of their events
--- arrived (section 9.3). Drafts and finalizes look here for adjustments.
+-- Months that had ended when one of their events arrived, with the latest
+-- such ingest time (section 9.3, ADR-0009). Drafts and finalizes look here
+-- for adjustments.
 CREATE TABLE late_periods (
     tenant_id            uuid        NOT NULL REFERENCES tenants (id),
     customer_external_id text        NOT NULL,

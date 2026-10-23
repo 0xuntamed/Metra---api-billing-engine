@@ -266,28 +266,59 @@ func TestLateUsageShrinksTopUp(t *testing.T) {
 	assert.Nil(t, topUp.Lineage)
 }
 
-// Section 9.3: ingest marks the months that were already finalized.
+// Section 9.3, ADR-0009: ingest marks every month that has ended when one
+// of its events arrives, finalized or not, with the latest ingest time.
 func TestIngestMarksLatePeriods(t *testing.T) {
 	e := adjustEnv(t)
 	e.send(t, sepFrom.Add(time.Hour), `{"tokens":1}`)
 	e.finalizeMonth(t, "cus_1", sep)
+	e.send(t, sepFrom.Add(2*time.Hour), `{"tokens":1}`, `{"tokens":2}`)
+	last := e.dbNow(t)
+	e.send(t, last, `{"tokens":3}`) // this month has not ended: not marked
 
-	e.send(t, sepFrom.Add(2*time.Hour), `{"tokens":1}`, `{"tokens":2}`) // late
-	e.send(t, oct.Time().Add(time.Hour), `{"tokens":3}`)                // October is open: not late
-	var months []time.Time
+	var months, lastSeen []time.Time
 	var counts []int64
-	rows, err := e.pool.Query(ctx, `SELECT period_start, late_events FROM late_periods WHERE tenant_id = $1 ORDER BY 1`, e.tenant)
+	rows, err := e.pool.Query(ctx, `SELECT period_start, late_events, last_seen FROM late_periods WHERE tenant_id = $1 ORDER BY 1`, e.tenant)
 	require.NoError(t, err)
 	for rows.Next() {
-		var m time.Time
+		var m, seen time.Time
 		var n int64
-		require.NoError(t, rows.Scan(&m, &n))
-		months, counts = append(months, m), append(counts, n)
+		require.NoError(t, rows.Scan(&m, &n, &seen))
+		months, counts, lastSeen = append(months, m), append(counts, n), append(lastSeen, seen)
 	}
 	require.NoError(t, rows.Err())
 	require.Len(t, months, 1)
 	assert.True(t, sepFrom.Equal(months[0]))
-	assert.Equal(t, []int64{2}, counts)
+	assert.Equal(t, []int64{3}, counts, "before and after finalize")
+	assert.True(t, lastSeen[0].Before(last), "the latest ingest of a September event")
+}
+
+// ADR-0009: an event ingested after the invoice's cutoff but before its
+// finalize commits is in neither the invoice nor, at ingest, a finalized
+// month. It must still be adjusted on the next invoice (INV-8: no loss).
+// A pinned finalize keeps the draft's older cutoff, which makes the window
+// easy to hit.
+func TestEventsAfterTheCutoffAreAdjusted(t *testing.T) {
+	e := adjustEnv(t)
+	e.send(t, sepFrom.Add(time.Hour), `{"tokens":2000000}`)
+	draft, err := e.invoices.Draft(ctx, e.tenant, "cus_1", sep, nil)
+	require.NoError(t, err)
+
+	e.send(t, sepFrom.Add(2*time.Hour), `{"tokens":1000}`) // after the draft's cutoff
+	e.rollUp(t)
+	sept, err := e.invoices.Finalize(ctx, e.tenant, draft.ID, draft.ContentHash)
+	require.NoError(t, err)
+	require.True(t, d("2000000").Equal(lineFor(t, sept.Lines, "tokens").Quantity), "the pinned cutoff leaves the event out")
+
+	octInv := e.finalizeMonth(t, "cus_1", oct)
+	tokens := lineFor(t, adjustmentLines(octInv), "tokens")
+	assert.True(t, d("1000").Equal(tokens.Quantity))
+	e.assertINV8(t, "cus_1", sep, "tokens")
+	e.assertINV8(t, "cus_1", sep, "calls")
+
+	novDraft, err := e.invoices.Draft(ctx, e.tenant, "cus_1", nov, nil)
+	require.NoError(t, err)
+	assert.Empty(t, adjustmentLines(novDraft), "billed once")
 }
 
 // ADR-0009: an invoice that a later live invoice adjusts cannot be voided

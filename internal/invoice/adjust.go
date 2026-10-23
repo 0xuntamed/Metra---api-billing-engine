@@ -27,9 +27,10 @@ const kindAdjustment = "adjustment"
 const minimumKey = "minimum"
 
 // adjustments bills late events (FR-INV-10). For every month before period
-// that ingest marked late and that has a live finalized invoice, it
-// re-rates each period part under the part's original plan version (TL-1)
-// with usage recomputed at cutoff, and compares with what was already
+// that has a live finalized invoice and, per ingest's marks, events newer
+// than the latest cutoff that billed it (ADR-0009), it re-rates each period
+// part under the part's original plan version (TL-1) with usage recomputed
+// at cutoff, and compares with what was already
 // billed: the original invoice plus adjustments on later finalized,
 // non-voided invoices. Each component whose amount changed gets one
 // adjustment line, so the adjustment is rate(all usage) - rate(usage already
@@ -37,7 +38,7 @@ const minimumKey = "minimum"
 // whose quantity did not change gets no line (TL-3a).
 func (s *Service) adjustments(ctx context.Context, tenantID uuid.UUID, cust customer.Customer, cur money.Currency, before ingest.Month, cutoff time.Time) ([]Line, error) {
 	months, err := s.q.ListLatePeriods(ctx, invoicedb.ListLatePeriodsParams{
-		TenantID: tenantID, CustomerExternalID: cust.ExternalID, PeriodStart: before.Time(),
+		TenantID: tenantID, CustomerExternalID: cust.ExternalID, Before: before.Time(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("late periods: %w", err)
