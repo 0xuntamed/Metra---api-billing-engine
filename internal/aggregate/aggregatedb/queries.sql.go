@@ -155,6 +155,30 @@ func (q *Queries) ListCursors(ctx context.Context) ([]ListCursorsRow, error) {
 	return items, nil
 }
 
+const oldestOpenTransaction = `-- name: OldestOpenTransaction :one
+SELECT pid::int4 AS pid,
+       extract(epoch FROM clock_timestamp() - xact_start)::float8 AS age_seconds
+FROM pg_catalog.pg_stat_activity
+WHERE backend_xid IS NOT NULL AND xact_start IS NOT NULL AND pid <> pg_backend_pid()
+ORDER BY xact_start
+LIMIT 1
+`
+
+type OldestOpenTransactionRow struct {
+	Pid        int32
+	AgeSeconds float64
+}
+
+// The oldest other transaction holding a transaction ID. Until it ends, the
+// safe frontier cannot pass it (ADR-0008). Sessions of other database users
+// are visible only to roles with pg_read_all_stats.
+func (q *Queries) OldestOpenTransaction(ctx context.Context) (OldestOpenTransactionRow, error) {
+	row := q.db.QueryRow(ctx, oldestOpenTransaction)
+	var i OldestOpenTransactionRow
+	err := row.Scan(&i.Pid, &i.AgeSeconds)
+	return i, err
+}
+
 const rawHourly = `-- name: RawHourly :many
 SELECT date_trunc('hour', e.occurred_at, 'UTC')::timestamptz AS hour,
        count(*)::bigint AS event_count,

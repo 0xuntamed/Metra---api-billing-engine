@@ -1,10 +1,12 @@
 package aggregate_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -250,6 +252,38 @@ func TestInFlightTransactionIsNotSkipped(t *testing.T) {
 	require.NoError(t, w.RunOnce(ctx))
 	assert.Equal(t, rollup{events: 2, values: 2, sum: "8", max: "7"}, e.rollup(t, "tokens", "cus_1", sep), "both events, once each")
 	require.NoError(t, e.check(t))
+}
+
+// ADR-0008: an open transaction holds every meter's rollups back, so the
+// worker warns about it, by pid and age, never with its query, and at most
+// once a minute.
+func TestHeldBackWorkerWarns(t *testing.T) {
+	e := newEnv(t)
+	var logs bytes.Buffer
+	w := aggregate.NewWorker(e.pool, aggregate.Options{
+		Logger: slog.New(slog.NewJSONHandler(&logs, nil)), HeldBackWarning: time.Millisecond,
+	})
+
+	require.NoError(t, w.RunOnce(ctx))
+	assert.NotContains(t, logs.String(), "held back", "no open transaction, no warning")
+
+	slow, err := e.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = slow.Rollback(ctx) }()
+	// Taking a transaction ID is what any write does first.
+	_, err = slow.Exec(ctx, `SELECT pg_current_xact_id() /* secret-query-text */`)
+	require.NoError(t, err)
+	time.Sleep(5 * time.Millisecond)
+
+	require.NoError(t, w.RunOnce(ctx))
+	out := logs.String()
+	assert.Contains(t, out, `"msg":"aggregator held back by an open transaction"`)
+	assert.Contains(t, out, `"pid":`)
+	assert.NotContains(t, out, "secret-query-text")
+
+	logs.Reset()
+	require.NoError(t, w.RunOnce(ctx))
+	assert.NotContains(t, logs.String(), "held back", "at most once a minute")
 }
 
 // A meter created after events were rolled up backfills them.

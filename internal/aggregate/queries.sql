@@ -18,6 +18,17 @@ ORDER BY updated_at;
 SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS frontier,
        clock_timestamp()::timestamptz AS at;
 
+-- name: OldestOpenTransaction :one
+-- The oldest other transaction holding a transaction ID. Until it ends, the
+-- safe frontier cannot pass it (ADR-0008). Sessions of other database users
+-- are visible only to roles with pg_read_all_stats.
+SELECT pid::int4 AS pid,
+       extract(epoch FROM clock_timestamp() - xact_start)::float8 AS age_seconds
+FROM pg_catalog.pg_stat_activity
+WHERE backend_xid IS NOT NULL AND xact_start IS NOT NULL AND pid <> pg_backend_pid()
+ORDER BY xact_start
+LIMIT 1;
+
 -- name: ClaimCursor :one
 -- SKIP LOCKED: another worker on this meter means nothing to do here.
 SELECT through_xid, through_at FROM aggregator_cursors

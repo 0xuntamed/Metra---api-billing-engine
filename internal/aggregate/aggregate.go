@@ -29,6 +29,13 @@ var (
 // DefaultBatchSize bounds the events one batch transaction rolls up.
 const DefaultBatchSize = 10000
 
+// DefaultHeldBackWarning is how old an open transaction gets before the
+// worker warns that it is holding the rollups back.
+const DefaultHeldBackWarning = time.Minute
+
+// heldBackWarnEvery spaces out repeated held-back warnings.
+const heldBackWarnEvery = time.Minute
+
 type Options struct {
 	BatchSize int
 	Logger    *slog.Logger
@@ -36,6 +43,9 @@ type Options struct {
 	// rollups are written, for work that must commit with them (threshold
 	// alerts, FR-WHK-02).
 	OnBatch func(ctx context.Context, tx pgx.Tx, b Batch) error
+	// HeldBackWarning is the age at which an open transaction is logged as
+	// holding the rollups back. Zero means DefaultHeldBackWarning.
+	HeldBackWarning time.Duration
 }
 
 // Batch describes one committed unit of aggregator work.
@@ -60,6 +70,9 @@ type Worker struct {
 	batch   int
 	log     *slog.Logger
 	onBatch func(ctx context.Context, tx pgx.Tx, b Batch) error
+	// heldBack is the HeldBackWarning age; warnedAt is the last warning.
+	heldBack time.Duration
+	warnedAt time.Time
 	// failAfterUpsert, set by tests, fails a batch after its rollups are
 	// written and before its cursor moves: a crash at the worst moment.
 	failAfterUpsert func() error
@@ -68,10 +81,13 @@ type Worker struct {
 func NewWorker(pool *pgxpool.Pool, opts Options) *Worker {
 	w := &Worker{
 		pool: pool, q: aggregatedb.New(pool), meters: meter.NewService(pool),
-		batch: DefaultBatchSize, log: slog.Default(), onBatch: opts.OnBatch,
+		batch: DefaultBatchSize, log: slog.Default(), onBatch: opts.OnBatch, heldBack: DefaultHeldBackWarning,
 	}
 	if opts.BatchSize > 0 {
 		w.batch = opts.BatchSize
+	}
+	if opts.HeldBackWarning > 0 {
+		w.heldBack = opts.HeldBackWarning
 	}
 	if opts.Logger != nil {
 		w.log = opts.Logger
@@ -82,6 +98,7 @@ func NewWorker(pool *pgxpool.Pool, opts Options) *Worker {
 // RunOnce brings every meter's rollups up to the current safe point. It
 // carries on past a failing meter and returns the first error.
 func (w *Worker) RunOnce(ctx context.Context) error {
+	w.warnIfHeldBack(ctx)
 	if err := w.q.EnsureCursors(ctx); err != nil {
 		return fmt.Errorf("ensure cursors: %w", err)
 	}
@@ -113,6 +130,31 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 		}
 	}
 	return firstErr
+}
+
+// warnIfHeldBack logs the oldest open transaction once it is older than
+// the warning age. Until it ends, no meter's rollups move past it and
+// finalize answers rollups_behind (ADR-0008). The log names the session's
+// pid and age, never its query, which may hold customer data (NFR-06).
+func (w *Worker) warnIfHeldBack(ctx context.Context) {
+	if !w.warnedAt.IsZero() && time.Since(w.warnedAt) < heldBackWarnEvery {
+		return
+	}
+	open, err := w.q.OldestOpenTransaction(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return
+	}
+	if err != nil {
+		w.log.WarnContext(ctx, "read open transactions", slog.String("error", err.Error()))
+		return
+	}
+	age := time.Duration(open.AgeSeconds * float64(time.Second))
+	if age < w.heldBack {
+		return
+	}
+	w.warnedAt = time.Now()
+	w.log.WarnContext(ctx, "aggregator held back by an open transaction",
+		slog.Int("pid", int(open.Pid)), slog.String("age", age.Round(time.Millisecond).String()))
 }
 
 // Run calls RunOnce every interval until ctx ends.
