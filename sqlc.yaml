@@ -108,3 +108,11 @@ sql:
         package: outboxdb
         out: internal/outbox/outboxdb
         sql_package: pgx/v5
+  - engine: postgresql
+    schema: migrations
+    queries: internal/limit/queries.sql
+    gen:
+      go:
+        package: limitdb
+        out: internal/limit/limitdb
+        sql_package: pgx/v5

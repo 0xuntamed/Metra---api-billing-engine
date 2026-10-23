@@ -357,3 +357,46 @@ func TestPlanTenantIsolation(t *testing.T) {
 	_, err = e.plans.GetSubscription(ctx, other, sub.ID)
 	require.ErrorIs(t, err, plan.ErrNotFound)
 }
+
+// FR-LIM-02: limits live in an immutable plan version.
+func TestPlanLimits(t *testing.T) {
+	e := newEnv(t)
+	_, err := meter.NewService(e.pool).Create(ctx, e.tenant, meter.Definition{Key: "users", EventType: "x", Aggregation: meter.UniqueCount, ValueProperty: "user"})
+	require.NoError(t, err)
+	_, err = e.plans.CreatePlan(ctx, e.tenant, "pro", "Pro")
+	require.NoError(t, err)
+	fee := []rating.Component{{Name: "Fee", Model: rating.Flat, Amount: d("1")}}
+
+	for name, limits := range map[string][]plan.Limit{
+		"neither":        {{MeterKey: "tokens"}},
+		"soft over hard": {{MeterKey: "tokens", Soft: dp("10"), Hard: dp("5")}},
+		"negative":       {{MeterKey: "tokens", Hard: dp("-1")}},
+		"twice":          {{MeterKey: "tokens", Hard: dp("1")}, {MeterKey: "tokens", Soft: dp("1")}},
+		"unknown meter":  {{MeterKey: "nope", Hard: dp("1")}},
+		"unique meter":   {{MeterKey: "users", Hard: dp("1")}},
+	} {
+		_, err := e.plans.CreateVersion(ctx, e.tenant, "pro", plan.VersionInput{Components: fee, Limits: limits})
+		var vErr *validate.Error
+		assert.ErrorAs(t, err, &vErr, name)
+	}
+
+	v, err := e.plans.CreateVersion(ctx, e.tenant, "pro", plan.VersionInput{Components: fee, Limits: []plan.Limit{{MeterKey: "tokens", Soft: dp("1000"), Hard: dp("2000")}}})
+	require.NoError(t, err)
+	require.Len(t, v.Limits, 1)
+	assert.True(t, d("1000").Equal(*v.Limits[0].Soft))
+	_, err = e.plans.Publish(ctx, e.tenant, "pro", v.Version)
+	require.NoError(t, err)
+
+	for _, stmt := range []string{
+		`UPDATE plan_limits SET hard_limit = 1`,
+		`DELETE FROM plan_limits`,
+		`INSERT INTO plan_limits (plan_version_id, tenant_id, meter_id, hard_limit)
+		 SELECT pl.plan_version_id, pl.tenant_id, m.id, 1 FROM plan_limits pl, meters m WHERE m.key = 'users'`,
+	} {
+		_, err := e.pool.Exec(ctx, stmt)
+		var pgErr *pgconn.PgError
+		if assert.ErrorAs(t, err, &pgErr, stmt) {
+			assert.Equal(t, "23001", pgErr.Code, stmt)
+		}
+	}
+}

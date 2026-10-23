@@ -59,6 +59,18 @@ type Version struct {
 	// Components and MinimumCommit as the rating library reads them.
 	Components    []rating.Component
 	MinimumCommit *decimal.Decimal
+	// Limits are per meter, per calendar month (FR-LIM-02).
+	Limits []Limit
+}
+
+// Limit is a soft limit (an alert) and/or a hard limit (the tenant decides
+// whether to block) on a meter's usage in a calendar month (FR-LIM-02).
+// Only count, sum, and max meters can carry limits: their rollups add up
+// exactly (FR-AGG-05).
+type Limit struct {
+	MeterKey string
+	Soft     *decimal.Decimal
+	Hard     *decimal.Decimal
 }
 
 // Rating returns the version in the form rating.Rate takes.
@@ -70,6 +82,7 @@ func (v Version) Rating() rating.PlanVersion {
 type VersionInput struct {
 	Components    []rating.Component
 	MinimumCommit *decimal.Decimal
+	Limits        []Limit
 }
 
 type Service struct {
@@ -143,6 +156,9 @@ func (s *Service) CreateVersion(ctx context.Context, tenantID uuid.UUID, planKey
 	if err := draft.Validate(); err != nil {
 		return Version{}, err
 	}
+	if err := checkLimits(in.Limits); err != nil {
+		return Version{}, err
+	}
 
 	var out Version
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -202,6 +218,9 @@ func (s *Service) CreateVersion(ctx context.Context, tenantID uuid.UUID, planKey
 			}); err != nil {
 				return fmt.Errorf("insert component: %w", err)
 			}
+		}
+		if err := storeLimits(ctx, q, tenantID, versionID, in.Limits); err != nil {
+			return err
 		}
 		out, err = s.loadVersion(ctx, q, tenantID, planKey, row)
 		return err
@@ -277,6 +296,13 @@ func (s *Service) loadVersion(ctx context.Context, q *plandb.Queries, tenantID u
 		}
 		v.Components = append(v.Components, c)
 	}
+	limits, err := q.ListPlanLimits(ctx, plandb.ListPlanLimitsParams{TenantID: tenantID, PlanVersionID: row.ID})
+	if err != nil {
+		return Version{}, fmt.Errorf("list limits: %w", err)
+	}
+	for _, l := range limits {
+		v.Limits = append(v.Limits, Limit{MeterKey: l.MeterKey, Soft: l.SoftLimit, Hard: l.HardLimit})
+	}
 	return v, nil
 }
 
@@ -347,4 +373,61 @@ func (s *Service) VersionByID(ctx context.Context, tenantID, id uuid.UUID) (Vers
 		return Version{}, fmt.Errorf("get plan key: %w", err)
 	}
 	return s.loadVersion(ctx, s.q, tenantID, key, row)
+}
+
+const maxLimits = 50
+
+// checkLimits validates limits without the database: at least one of soft
+// and hard, both non-negative with at most 12 decimal places, soft <= hard,
+// and one limit per meter.
+func checkLimits(limits []Limit) error {
+	if len(limits) > maxLimits {
+		return validate.Errorf("limits", "at most %d limits", maxLimits)
+	}
+	seen := map[string]bool{}
+	for i, l := range limits {
+		field := fmt.Sprintf("limits[%d]", i)
+		if err := validate.Text(field+".meter", l.MeterKey, 64); err != nil {
+			return err
+		}
+		if seen[l.MeterKey] {
+			return validate.Errorf(field+".meter", "meter %q has two limits", l.MeterKey)
+		}
+		seen[l.MeterKey] = true
+		if l.Soft == nil && l.Hard == nil {
+			return validate.Errorf(field, "set soft_limit, hard_limit, or both")
+		}
+		for name, v := range map[string]*decimal.Decimal{"soft_limit": l.Soft, "hard_limit": l.Hard} {
+			if v != nil && (v.IsNegative() || !v.Equal(v.Truncate(12))) {
+				return validate.Errorf(field+"."+name, "must be non-negative with at most 12 decimal places")
+			}
+		}
+		if l.Soft != nil && l.Hard != nil && l.Soft.GreaterThan(*l.Hard) {
+			return validate.Errorf(field+".soft_limit", "must not exceed hard_limit")
+		}
+	}
+	return nil
+}
+
+// storeLimits resolves each limit's meter and stores it with the version.
+func storeLimits(ctx context.Context, q *plandb.Queries, tenantID, versionID uuid.UUID, limits []Limit) error {
+	for i, l := range limits {
+		field := fmt.Sprintf("limits[%d].meter", i)
+		m, err := q.GetMeterForLimit(ctx, plandb.GetMeterForLimitParams{TenantID: tenantID, Key: l.MeterKey})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return validate.Errorf(field, "unknown meter %q", l.MeterKey)
+		}
+		if err != nil {
+			return fmt.Errorf("find meter: %w", err)
+		}
+		if m.Aggregation == "unique_count" {
+			return validate.Errorf(field, "unique_count meters cannot carry limits: their rollups do not add up (FR-AGG-05)")
+		}
+		if err := q.CreatePlanLimit(ctx, plandb.CreatePlanLimitParams{
+			PlanVersionID: versionID, TenantID: tenantID, MeterID: m.ID, SoftLimit: l.Soft, HardLimit: l.Hard,
+		}); err != nil {
+			return fmt.Errorf("insert limit: %w", err)
+		}
+	}
+	return nil
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 )
 
 const createPlan = `-- name: CreatePlan :one
@@ -43,6 +44,30 @@ func (q *Queries) CreatePlan(ctx context.Context, arg CreatePlanParams) (Plan, e
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const createPlanLimit = `-- name: CreatePlanLimit :exec
+INSERT INTO plan_limits (plan_version_id, tenant_id, meter_id, soft_limit, hard_limit)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type CreatePlanLimitParams struct {
+	PlanVersionID uuid.UUID
+	TenantID      uuid.UUID
+	MeterID       uuid.UUID
+	SoftLimit     *decimal.Decimal
+	HardLimit     *decimal.Decimal
+}
+
+func (q *Queries) CreatePlanLimit(ctx context.Context, arg CreatePlanLimitParams) error {
+	_, err := q.db.Exec(ctx, createPlanLimit,
+		arg.PlanVersionID,
+		arg.TenantID,
+		arg.MeterID,
+		arg.SoftLimit,
+		arg.HardLimit,
+	)
+	return err
 }
 
 const createPlanVersion = `-- name: CreatePlanVersion :one
@@ -191,6 +216,28 @@ func (q *Queries) GetCustomerID(ctx context.Context, arg GetCustomerIDParams) (u
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const getMeterForLimit = `-- name: GetMeterForLimit :one
+SELECT id, aggregation FROM meters
+WHERE tenant_id = $1 AND key = $2
+`
+
+type GetMeterForLimitParams struct {
+	TenantID uuid.UUID
+	Key      string
+}
+
+type GetMeterForLimitRow struct {
+	ID          uuid.UUID
+	Aggregation string
+}
+
+func (q *Queries) GetMeterForLimit(ctx context.Context, arg GetMeterForLimitParams) (GetMeterForLimitRow, error) {
+	row := q.db.QueryRow(ctx, getMeterForLimit, arg.TenantID, arg.Key)
+	var i GetMeterForLimitRow
+	err := row.Scan(&i.ID, &i.Aggregation)
+	return i, err
 }
 
 const getMeterID = `-- name: GetMeterID :one
@@ -392,6 +439,45 @@ func (q *Queries) ListCustomerSubscriptions(ctx context.Context, arg ListCustome
 			&i.EndsAt,
 			&i.CreatedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPlanLimits = `-- name: ListPlanLimits :many
+SELECT m.key AS meter_key, pl.soft_limit, pl.hard_limit
+FROM plan_limits pl
+JOIN meters m ON m.id = pl.meter_id
+WHERE pl.tenant_id = $1 AND pl.plan_version_id = $2
+ORDER BY m.key
+`
+
+type ListPlanLimitsParams struct {
+	TenantID      uuid.UUID
+	PlanVersionID uuid.UUID
+}
+
+type ListPlanLimitsRow struct {
+	MeterKey  string
+	SoftLimit *decimal.Decimal
+	HardLimit *decimal.Decimal
+}
+
+func (q *Queries) ListPlanLimits(ctx context.Context, arg ListPlanLimitsParams) ([]ListPlanLimitsRow, error) {
+	rows, err := q.db.Query(ctx, listPlanLimits, arg.TenantID, arg.PlanVersionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPlanLimitsRow
+	for rows.Next() {
+		var i ListPlanLimitsRow
+		if err := rows.Scan(&i.MeterKey, &i.SoftLimit, &i.HardLimit); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

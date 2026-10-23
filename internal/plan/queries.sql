@@ -115,3 +115,18 @@ ORDER BY s.starts_at;
 SELECT p.key FROM plans p
 JOIN plan_versions v ON v.plan_id = p.id
 WHERE v.tenant_id = $1 AND v.id = $2;
+
+-- name: GetMeterForLimit :one
+SELECT id, aggregation FROM meters
+WHERE tenant_id = $1 AND key = $2;
+
+-- name: CreatePlanLimit :exec
+INSERT INTO plan_limits (plan_version_id, tenant_id, meter_id, soft_limit, hard_limit)
+VALUES ($1, $2, $3, $4, $5);
+
+-- name: ListPlanLimits :many
+SELECT m.key AS meter_key, pl.soft_limit, pl.hard_limit
+FROM plan_limits pl
+JOIN meters m ON m.id = pl.meter_id
+WHERE pl.tenant_id = $1 AND pl.plan_version_id = $2
+ORDER BY m.key;
