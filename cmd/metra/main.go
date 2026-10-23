@@ -1,6 +1,7 @@
 // Command metra is the single metra binary. Subcommands select the role.
 //
 //	metra serve                                   run the HTTP API and partition maintenance
+//	metra worker                                  run the aggregator and the webhook dispatcher
 //	metra migrate                                 apply pending migrations, create partitions
 //	metra partitions create -from 2025-01 -to 2025-06   create event partitions for a backfill
 //	metra tenant create -name N -currency USD     create a tenant and its first key
@@ -19,17 +20,21 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/untamedbilal/metra/internal/aggregate"
 	"github.com/untamedbilal/metra/internal/auth"
 	"github.com/untamedbilal/metra/internal/customer"
 	"github.com/untamedbilal/metra/internal/httpapi"
 	"github.com/untamedbilal/metra/internal/ingest"
 	"github.com/untamedbilal/metra/internal/invoice"
+	"github.com/untamedbilal/metra/internal/limit"
 	"github.com/untamedbilal/metra/internal/meter"
+	"github.com/untamedbilal/metra/internal/outbox"
 	"github.com/untamedbilal/metra/internal/plan"
 	"github.com/untamedbilal/metra/internal/platform/config"
 	"github.com/untamedbilal/metra/internal/platform/db"
@@ -40,6 +45,7 @@ const usage = `usage: metra <command> [flags]
 
 commands:
   serve              run the HTTP API and partition maintenance
+  worker             run the aggregator and the webhook dispatcher
   migrate            apply pending database migrations and create partitions
   partitions create  create monthly event partitions (-from YYYY-MM -to YYYY-MM)
   tenant create      create a tenant and print its first API key
@@ -50,6 +56,10 @@ commands:
 // partitionCheckInterval is how often serve re-runs partition maintenance
 // (FR-ING-11).
 const partitionCheckInterval = 24 * time.Hour
+
+// workerInterval is how often an idle worker looks for new events and due
+// webhook deliveries.
+const workerInterval = time.Second
 
 var errUsage = errors.New("unknown or missing command")
 
@@ -81,6 +91,8 @@ func run(args []string, stdout io.Writer) error {
 	switch cmd := args[0]; {
 	case cmd == "serve":
 		return serve(ctx, cfg, log)
+	case cmd == "worker":
+		return worker(ctx, cfg, log)
 	case cmd == "migrate":
 		return migrate(ctx, cfg, log)
 	case cmd == "partitions" && len(args) > 1 && args[1] == "create":
@@ -122,7 +134,9 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			Invoices: invoice.NewService(pool, invoice.Options{
 				SettleDelay: cfg.SettleDelay, FinalizeGrace: cfg.FinalizeGrace, Logger: log,
 			}),
-			DB: pool,
+			Webhooks: outbox.NewEndpoints(pool, cfg.WebhookAllowInsecure),
+			Limits:   limit.NewService(pool),
+			DB:       pool,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -145,6 +159,34 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+// worker runs the aggregator (FR-AGG-02), which also raises threshold alerts
+// (FR-WHK-02), and the webhook dispatcher (FR-WHK-03). Any number of workers
+// may run: both claim their work with SKIP LOCKED.
+func worker(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	agg := aggregate.NewWorker(pool, aggregate.Options{OnBatch: limit.Thresholds(), Logger: log})
+	dispatcher := outbox.NewDispatcher(pool, outbox.DispatcherOptions{
+		Client: outbox.SafeClient(cfg.WebhookAllowInsecure, outbox.DefaultTimeout),
+		Logger: log,
+	})
+	if cfg.WebhookAllowInsecure {
+		log.Warn("webhooks may go to plain http and private addresses: local development only")
+	}
+
+	log.Info("worker started")
+	var wg sync.WaitGroup
+	wg.Go(func() { agg.Run(ctx, workerInterval) })
+	wg.Go(func() { dispatcher.Run(ctx, workerInterval) })
+	wg.Wait()
+	log.Info("worker stopped")
+	return nil
 }
 
 func migrate(ctx context.Context, cfg config.Config, log *slog.Logger) error {

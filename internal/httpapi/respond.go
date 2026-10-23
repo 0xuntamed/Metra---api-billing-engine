@@ -12,6 +12,7 @@ import (
 	"github.com/untamedbilal/metra/internal/customer"
 	"github.com/untamedbilal/metra/internal/invoice"
 	"github.com/untamedbilal/metra/internal/meter"
+	"github.com/untamedbilal/metra/internal/outbox"
 	"github.com/untamedbilal/metra/internal/plan"
 	"github.com/untamedbilal/metra/internal/platform/validate"
 )
@@ -67,7 +68,7 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, log *slog.Logger,
 	switch {
 	case errors.As(err, &vErr):
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, vErr.Error(), map[string]any{"field": vErr.Field})
-	case errors.Is(err, auth.ErrNotFound), errors.Is(err, customer.ErrNotFound), errors.Is(err, meter.ErrNotFound):
+	case errors.Is(err, auth.ErrNotFound), errors.Is(err, customer.ErrNotFound), errors.Is(err, meter.ErrNotFound), errors.Is(err, outbox.ErrNotFound):
 		notFound(w, r)
 	case errors.Is(err, plan.ErrNotFound), errors.Is(err, invoice.ErrNotFound):
 		// The message names what is missing: customer, plan, or version.

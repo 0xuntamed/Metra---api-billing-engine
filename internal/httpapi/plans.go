@@ -42,6 +42,14 @@ type versionJSON struct {
 	CreatedAt     time.Time        `json:"created_at"`
 	PublishedAt   *time.Time       `json:"published_at"`
 	Components    []componentJSON  `json:"components"`
+	Limits        []limitJSON      `json:"limits"`
+}
+
+// limitJSON is a meter limit in a plan version (FR-LIM-02).
+type limitJSON struct {
+	Meter     string           `json:"meter"`
+	SoftLimit *decimal.Decimal `json:"soft_limit"`
+	HardLimit *decimal.Decimal `json:"hard_limit"`
 }
 
 type planJSON struct {
@@ -57,6 +65,10 @@ func toVersionJSON(v plan.Version) versionJSON {
 		ID: v.ID, Plan: v.PlanKey, Version: v.Version, Status: v.Status,
 		MinimumCommit: v.MinimumCommit, CreatedAt: v.CreatedAt, PublishedAt: v.PublishedAt,
 		Components: make([]componentJSON, len(v.Components)),
+		Limits:     make([]limitJSON, len(v.Limits)),
+	}
+	for i, l := range v.Limits {
+		out.Limits[i] = limitJSON{Meter: l.MeterKey, SoftLimit: l.Soft, HardLimit: l.Hard}
 	}
 	for i, c := range v.Components {
 		cj := componentJSON{ID: c.ID, Name: c.Name, Model: string(c.Model), Meter: c.MeterKey}
@@ -134,12 +146,16 @@ func (h *handlers) createVersion(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		MinimumCommit *decimal.Decimal `json:"minimum_commit"`
 		Components    []componentJSON  `json:"components"`
+		Limits        []limitJSON      `json:"limits"`
 	}
 	if err := decodeJSON(w, r, &req, maxBodyBytes); err != nil {
 		writeBodyError(w, err)
 		return
 	}
 	in := plan.VersionInput{MinimumCommit: req.MinimumCommit, Components: make([]rating.Component, len(req.Components))}
+	for _, l := range req.Limits {
+		in.Limits = append(in.Limits, plan.Limit{MeterKey: l.Meter, Soft: l.SoftLimit, Hard: l.HardLimit})
+	}
 	for i, c := range req.Components {
 		in.Components[i] = c.toRating()
 	}

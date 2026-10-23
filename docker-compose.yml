@@ -1,10 +1,15 @@
 # Local stack (NFR-08): `docker compose up --build` starts Postgres, applies
-# migrations, then starts the API on http://localhost:8080.
-# The credentials below are for local development only.
+# migrations, then starts the API on http://localhost:8080 and a worker that
+# rolls up usage and delivers webhooks.
+# The credentials and the insecure webhook setting below are for local
+# development only.
 
 x-metra-env: &metra-env
   METRA_DATABASE_URL: postgres://metra:metra@postgres:5432/metra?sslmode=disable
   METRA_LOG_LEVEL: info
+  # Lets webhook endpoints use plain http and private addresses, so a
+  # receiver on this machine or the compose network can be used (ADR-0010).
+  METRA_WEBHOOK_ALLOW_INSECURE: "true"
 
 services:
   postgres:
@@ -45,6 +50,18 @@ services:
       METRA_HTTP_ADDR: ":8080"
     ports:
       - "${METRA_HTTP_PORT:-8080}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # The aggregator (rollups, threshold alerts) and the webhook dispatcher.
+  # Scale with `docker compose up --scale worker=N`: workers claim work with
+  # SKIP LOCKED.
+  worker:
+    image: metra:local
+    build: .
+    command: ["worker"]
+    environment: *metra-env
     depends_on:
       migrate:
         condition: service_completed_successfully

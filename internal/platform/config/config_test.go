@@ -56,3 +56,16 @@ func TestLoadRejectsBadValues(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadWebhookAllowInsecure(t *testing.T) {
+	cfg, err := Load(env(map[string]string{"METRA_DATABASE_URL": "postgres://x"}))
+	require.NoError(t, err)
+	assert.False(t, cfg.WebhookAllowInsecure, "secure by default")
+
+	cfg, err = Load(env(map[string]string{"METRA_DATABASE_URL": "postgres://x", "METRA_WEBHOOK_ALLOW_INSECURE": "true"}))
+	require.NoError(t, err)
+	assert.True(t, cfg.WebhookAllowInsecure)
+
+	_, err = Load(env(map[string]string{"METRA_DATABASE_URL": "postgres://x", "METRA_WEBHOOK_ALLOW_INSECURE": "yes"}))
+	require.Error(t, err)
+}

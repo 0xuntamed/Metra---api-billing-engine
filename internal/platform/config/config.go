@@ -26,6 +26,9 @@ type Config struct {
 	// FinalizeGrace is how long after a period ends it becomes eligible to
 	// finalize: the watermark is period end + grace (FR-INV-09).
 	FinalizeGrace time.Duration
+	// WebhookAllowInsecure lets webhooks go to plain http and private
+	// addresses. Local development and tests only (ADR-0010).
+	WebhookAllowInsecure bool
 }
 
 // Load reads the configuration through getenv (os.Getenv in production) and
@@ -51,6 +54,14 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if err := cfg.LogLevel.UnmarshalText([]byte(strings.ToUpper(level))); err != nil {
 		return Config{}, fmt.Errorf("METRA_LOG_LEVEL: %w", err)
+	}
+
+	switch v := getenv("METRA_WEBHOOK_ALLOW_INSECURE"); v {
+	case "", "false":
+	case "true":
+		cfg.WebhookAllowInsecure = true
+	default:
+		return Config{}, fmt.Errorf("METRA_WEBHOOK_ALLOW_INSECURE: want true or false, got %q", v)
 	}
 
 	for name, dst := range map[string]*time.Duration{

@@ -17,7 +17,9 @@ import (
 	"github.com/untamedbilal/metra/internal/customer"
 	"github.com/untamedbilal/metra/internal/ingest"
 	"github.com/untamedbilal/metra/internal/invoice"
+	"github.com/untamedbilal/metra/internal/limit"
 	"github.com/untamedbilal/metra/internal/meter"
+	"github.com/untamedbilal/metra/internal/outbox"
 	"github.com/untamedbilal/metra/internal/plan"
 )
 
@@ -73,6 +75,17 @@ type InvoiceService interface {
 	Explain(ctx context.Context, tenantID, invoiceID, lineID uuid.UUID, cursor string, limit int) (invoice.Explanation, error)
 }
 
+type WebhookService interface {
+	Create(ctx context.Context, tenantID uuid.UUID, url string, events []string) (outbox.Endpoint, error)
+	List(ctx context.Context, tenantID uuid.UUID) ([]outbox.Endpoint, error)
+	Disable(ctx context.Context, tenantID, id uuid.UUID) (outbox.Endpoint, error)
+}
+
+type LimitService interface {
+	Entitlement(ctx context.Context, tenantID uuid.UUID, customerExternalID, meterKey string) (limit.Entitlement, error)
+	Usage(ctx context.Context, tenantID uuid.UUID, customerExternalID, meterKey string, from, to time.Time, granularity string) ([]limit.Point, error)
+}
+
 // Pinger checks a dependency is reachable, for /readyz.
 type Pinger interface {
 	Ping(ctx context.Context) error
@@ -86,13 +99,15 @@ type Deps struct {
 	Events    EventService
 	Plans     PlanService
 	Invoices  InvoiceService
+	Webhooks  WebhookService
+	Limits    LimitService
 	DB        Pinger
 }
 
 // NewHandler builds the full HTTP handler. /healthz and /readyz are public;
 // everything under /v1/ needs an API key.
 func NewHandler(d Deps) http.Handler {
-	h := &handlers{log: d.Logger, auth: d.Auth, customers: d.Customers, meters: d.Meters, events: d.Events, plans: d.Plans, invoices: d.Invoices, db: d.DB}
+	h := &handlers{log: d.Logger, auth: d.Auth, customers: d.Customers, meters: d.Meters, events: d.Events, plans: d.Plans, invoices: d.Invoices, webhooks: d.Webhooks, limits: d.Limits, db: d.DB}
 
 	v1 := http.NewServeMux()
 	v1.Handle("/v1/api-keys", methods{
@@ -121,6 +136,13 @@ func NewHandler(d Deps) http.Handler {
 	v1.Handle("/v1/subscriptions/{id}/change", methods{http.MethodPost: h.changeSubscription})
 	v1.Handle("/v1/customers/{external_id}/subscriptions", methods{http.MethodGet: h.listCustomerSubscriptions})
 	v1.Handle("/v1/customers/{external_id}/invoices", methods{http.MethodGet: h.listCustomerInvoices})
+	v1.Handle("/v1/customers/{external_id}/entitlements/{meter}", methods{http.MethodGet: h.entitlement})
+	v1.Handle("/v1/customers/{external_id}/usage", methods{http.MethodGet: h.usageSeries})
+	v1.Handle("/v1/webhooks/endpoints", methods{
+		http.MethodGet:  h.listWebhookEndpoints,
+		http.MethodPost: h.createWebhookEndpoint,
+	})
+	v1.Handle("/v1/webhooks/endpoints/{id}/disable", methods{http.MethodPost: h.disableWebhookEndpoint})
 	v1.Handle("/v1/invoices/draft", methods{http.MethodPost: h.draftInvoice})
 	v1.Handle("/v1/invoices/{id}", methods{http.MethodGet: h.getInvoice})
 	v1.Handle("/v1/invoices/{id}/finalize", methods{http.MethodPost: h.finalizeInvoice})
@@ -169,5 +191,7 @@ type handlers struct {
 	events    EventService
 	plans     PlanService
 	invoices  InvoiceService
+	webhooks  WebhookService
+	limits    LimitService
 	db        Pinger
 }

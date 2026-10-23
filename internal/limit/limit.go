@@ -16,6 +16,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/untamedbilal/metra/internal/aggregate"
+	"github.com/untamedbilal/metra/internal/customer"
 	"github.com/untamedbilal/metra/internal/ingest"
 	"github.com/untamedbilal/metra/internal/limit/limitdb"
 	"github.com/untamedbilal/metra/internal/meter"
@@ -47,20 +48,21 @@ type Point struct {
 }
 
 type Service struct {
-	pool   *pgxpool.Pool
-	q      *limitdb.Queries
-	meters *meter.Service
+	pool      *pgxpool.Pool
+	q         *limitdb.Queries
+	meters    *meter.Service
+	customers *customer.Service
 }
 
 func NewService(pool *pgxpool.Pool) *Service {
-	return &Service{pool: pool, q: limitdb.New(pool), meters: meter.NewService(pool)}
+	return &Service{pool: pool, q: limitdb.New(pool), meters: meter.NewService(pool), customers: customer.NewService(pool)}
 }
 
 // Entitlement returns the current month's usage and limits for a customer
 // and meter. Rollups, the cursor, and the recent events are read in one
 // snapshot, so nothing is counted twice or missed.
 func (s *Service) Entitlement(ctx context.Context, tenantID uuid.UUID, customerExternalID, meterKey string) (Entitlement, error) {
-	m, err := s.meters.Get(ctx, tenantID, meterKey)
+	m, err := s.lookup(ctx, tenantID, customerExternalID, meterKey)
 	if err != nil {
 		return Entitlement{}, err
 	}
@@ -143,7 +145,7 @@ func usage(ctx context.Context, q *limitdb.Queries, tenantID uuid.UUID, customer
 // by hour or day. unique_count meters support hours only: distinct values
 // cannot be added across hours (FR-AGG-05).
 func (s *Service) Usage(ctx context.Context, tenantID uuid.UUID, customerExternalID, meterKey string, from, to time.Time, granularity string) ([]Point, error) {
-	m, err := s.meters.Get(ctx, tenantID, meterKey)
+	m, err := s.lookup(ctx, tenantID, customerExternalID, meterKey)
 	if err != nil {
 		return nil, err
 	}
@@ -179,6 +181,16 @@ func (s *Service) Usage(ctx context.Context, tenantID uuid.UUID, customerExterna
 		out[i] = p
 	}
 	return out, nil
+}
+
+// lookup returns the meter, after checking the customer exists: an unknown
+// customer is an error, not a customer with no usage and no limits, which a
+// caller gating on entitlements would let through.
+func (s *Service) lookup(ctx context.Context, tenantID uuid.UUID, customerExternalID, meterKey string) (meter.Meter, error) {
+	if _, err := s.customers.Get(ctx, tenantID, customerExternalID); err != nil {
+		return meter.Meter{}, err
+	}
+	return s.meters.Get(ctx, tenantID, meterKey)
 }
 
 // thresholdData is the data of a threshold.reached webhook.

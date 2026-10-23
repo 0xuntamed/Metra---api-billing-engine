@@ -21,7 +21,9 @@ import (
 	"github.com/untamedbilal/metra/internal/customer"
 	"github.com/untamedbilal/metra/internal/ingest"
 	"github.com/untamedbilal/metra/internal/invoice"
+	"github.com/untamedbilal/metra/internal/limit"
 	"github.com/untamedbilal/metra/internal/meter"
+	"github.com/untamedbilal/metra/internal/outbox"
 	"github.com/untamedbilal/metra/internal/plan"
 	"github.com/untamedbilal/metra/internal/platform/logging"
 	"github.com/untamedbilal/metra/internal/testutil/pgtest"
@@ -72,10 +74,12 @@ func newAPI(t *testing.T) *api {
 		Plans:     plan.NewService(pool),
 		// Tests bill events right after sending them: no settle delay.
 		Invoices: invoice.NewService(pool, invoice.Options{SettleDelay: time.Microsecond}),
+		Webhooks: outbox.NewEndpoints(pool, false),
+		Limits:   limit.NewService(pool),
 		DB:       pool,
 	}))
 	t.Cleanup(srv.Close)
-	return &api{srv: srv, svc: svc, logs: logs, agg: aggregate.NewWorker(pool, aggregate.Options{})}
+	return &api{srv: srv, svc: svc, logs: logs, agg: aggregate.NewWorker(pool, aggregate.Options{OnBatch: limit.Thresholds()})}
 }
 
 func (a *api) call(t *testing.T, method, path, key, body string) (int, map[string]any) {
