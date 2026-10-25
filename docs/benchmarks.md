@@ -4,10 +4,12 @@ Measured results for the non-functional requirements (section 12). Each entry re
 
 ## Summary
 
-| ID | Requirement | Target | Result (2026-10-22, laptop) | Status |
+| ID | Requirement | Target | Result (laptop) | Status |
 |---|---|---|---|---|
-| NFR-01 | Ingest throughput, one node, with dedup | ≥ 5,000 events/s | **18,000 events/s** (batches of 100), **21,200** (batches of 1,000) | ✅ met |
-| NFR-02 | Ingest p99, batch of 100, normal load | < 100 ms | **97.7 ms** with 1 client; **126 ms** with 4 clients (5,400 events/s) | ⚠️ borderline |
+| NFR-01 | Ingest throughput, one node, with dedup | ≥ 5,000 events/s | 2026-10-25, Phase 4 (worker running): **23,300 events/s** (batches of 100), **28,700** (batches of 1,000) | ✅ met |
+| NFR-02 | Ingest p99, batch of 100, normal load | < 100 ms | 2026-10-25: **90 ms** with 1 client; **94 ms** with 4 clients (5,800 events/s) | ⚠️ borderline |
+| FR-LIM-03 | Entitlement check p99 | < 50 ms | 2026-10-25, server side: **14 ms** idle (1 client), **24 ms** idle (4 clients, 480/s); **67 ms** during 5,400 events/s of ingest | ⚠️ met idle, missed under load |
+| FR-AGG-02 | Rollups keep up with ingest | no backlog | Caught up within 0.5 s of every run, up to 28,700 events/s, and with all load on one customer | ✅ met |
 | NFR-03 | Draft for one customer with 10M events | < 5 s | `count` 1.3 s, filtered `count` 2.5 s, `unique_count` 4.9 s; **`sum` 11.5 s, `max` 7.7 s** | ❌ not met: see [ADR-0005](decisions/0005-aggregation-performance.md) |
 
 NFR-03 measures the meter aggregation alone, because a draft invoice (Phase 3) is mostly that query.
@@ -63,12 +65,53 @@ Cells are min / median. Every run returned exact results: for example, `sum` = 2
 
 **Floor:** a parallel scan of the 2.4 GB partition alone takes about 1 s with 6 workers and about 2.2 s with 2. Everything above that is per-row jsonb work: each `properties -> 'key'` lookup costs about 1 to 2 s over 10M rows on this machine. ADR-0005 explains the rewrites and the open decision.
 
+## Phase 4: ingest with rollups, and entitlements (2026-10-25)
+
+**Code:** commit `d786c02`. Same machine and Postgres settings as above, except `max_parallel_workers_per_gather=6` (ADR-0005). The Compose stack runs `metra serve` and `metra worker`: the aggregator rolls up every event as it arrives, one `sum` meter (`bench_input_tokens`), and the webhook dispatcher. Each event now also updates the `(tenant_id, ingest_xid)` index (ADR-0008).
+
+### Ingest (NFR-01, NFR-02)
+
+| Clients | Batch | Requests | Events/s | p50 | p95 | p99 | max | Rollup backlog at the end |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 100 | 477 | 1,588 | 61.2 ms | 75.6 ms | **90.0 ms** | 102 ms | 400 events, gone in 0.5 s |
+| 4 | 100 | 1,741 | 5,799 | 68.9 ms | 85.6 ms | **94.0 ms** | 117 ms | none |
+| 16 | 100 | 6,989 | **23,265** | 65.6 ms | 103.3 ms | 130.5 ms | 479 ms | none |
+| 8 | 1,000 | 867 | **28,744** | 237.7 ms | 477.0 ms | 725.4 ms | 943 ms | none |
+| 8 | 1,000, **one customer** | 654 | 21,502 | 332.2 ms | 601.1 ms | 826.4 ms | 960 ms | 4,000 events, gone in 0.5 s |
+
+The numbers are a little better than in Phase 1 despite the extra index and the worker. That is within this laptop's run-to-run spread (up to 2x), so the fair reading is "no measurable cost", not "faster". After all runs, the rollups held exactly as many events as the `events` table (3,004,600), and the worker logged no errors. With all load on one customer (R-3), the aggregator still kept up: a meter has one cursor and one batch at a time, so a hot customer's rollup rows are written by a single transaction per batch.
+
+### Entitlements (FR-LIM-03)
+
+**Method:** `metrabench entitlements` creates the meter and the ingest benchmark's 100 customers, then N clients call `GET /v1/customers/{id}/entitlements/bench_input_tokens` for random customers. Each customer has about 20,000 events this month, all in rollups. Server-side figures come from the access log. Client figures include the HTTP round trip on the same machine.
+
+| Load | Requests/s | Client p50 / p99 | Server p50 | Server p95 | Server p99 | Server max |
+|---|---|---|---|---|---|---|
+| Idle, 1 client | 190 | 4.5 / 18.0 ms | 3.5 ms | 7.5 ms | **14.2 ms** | 34 ms |
+| Idle, 4 clients | 481 | 6.9 / 28.2 ms | 5.4 ms | 14.2 ms | **24.1 ms** | 77 ms |
+| 4 clients, during 4-client ingest (5,400 events/s) | 221 | 12.6 / 75.9 ms | 10.7 ms | 42.7 ms | **66.8 ms** | 180 ms |
+
+**A plan fix was needed first.** The first measurement gave p50 48 ms and p99 118 ms with one idle client. After five executions, Postgres switched the prepared recent-events query to a generic plan. Not knowing the cursor value, that plan used the `(customer, occurred_at)` index and filtered the customer's whole month: 124 ms for 20,228 rows, against 0.07 ms on the `(tenant_id, ingest_xid)` index. The entitlement transaction and the INV-3 check now set `plan_cache_mode = force_custom_plan` locally.
+
+**Under ingest load, the queries are not the bottleneck.** Measured mid-load:
+- **Recent-events part:** 0.5–1.7 ms, with 500 to 2,600 events past the cursor.
+- **Rollup part:** 0.1–0.2 ms.
+
+The rest of the tail is the request's round trips while the load clients, the API, and Postgres compete for 4 cores. Ingest p99 rose from 94 ms to 170–196 ms in the same windows.
+
+**Options, for Phase 6 on representative hardware:**
+- Fold the entitlement transaction's statements (clock, cursor, rollups, recent events, limits) into two, cutting the round trips from about ten to six.
+- Measure with the load generator on another machine.
+- If the recent-events part grows, add an index on `(tenant_id, customer_external_id, ingest_xid)`, at an ingest cost to be measured.
+
 ## How to reproduce
 
 ```bash
 docker compose up --build -d
 KEY=$(docker compose run --rm -T metra tenant create -name bench | sed -nE 's/.*"api_key": "([^"]+)".*/\1/p')
+go run ./cmd/metrabench entitlements -key "$KEY" -workers 4 -duration 5s    # creates the meter first
 go run ./cmd/metrabench ingest -key "$KEY" -workers 4 -batch 100 -duration 30s
+go run ./cmd/metrabench entitlements -key "$KEY" -workers 4 -duration 30s
 ```
 
 ```bash

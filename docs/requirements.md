@@ -872,10 +872,11 @@ Also create a short `CLAUDE.md` in the repo root that says: "The source of truth
 |---|---|---|
 | R-1 | Cutoff and in-flight transactions | **Resolved in Phase 4.** The aggregator and the late-event marks use transaction IDs, which no commit order can skip (ADR-0008, ADR-0009). The settle delay (TL-4) now only keeps adjustments rare. Remaining risk: one long-open transaction stops the rollups, so finalize answers `rollups_behind` until it ends; the worker warns about it. |
 | R-2 | Hot partitions and large tables | Monthly partitions help. Review the index plan in Phase 6. `event_keys` is unpartitioned and grows without limit. Review its size and an archival plan in Phase 6. |
-| R-3 | Rollup contention on hot customers | The worker batches by key. Measure in Phase 4. |
+| R-3 | Rollup contention on hot customers | **Measured in Phase 4:** with all load on one customer (21,500 events/s), the aggregator caught up within 0.5 s. A meter has one cursor and one batch at a time, so rollup rows have a single writer. Still open: concurrent ingests of one customer's previous-month events serialize on its late mark (ADR-0009). |
 | R-4 | Proration rules differ by business | Keep proration in one function with tests. Make it configurable later. The v1 defaults are in FR-PLN-08 (allowance and commit prorated, tier thresholds not). Confirm them before Phase 2. |
 | R-5 | Tax and legal invoice formats | Out of scope. Provide hooks only. |
 | R-6 | Draft speed from raw events (NFR-03) | Invoices may not read rollups, so 10M jsonb rows must be scanned in under 5 seconds. Measured in Phase 1: `count` and `unique_count` meet it, `sum` and `max` do not yet. Decided in ADR-0005: tune parallel workers now (option A), re-measure in Phase 6, and fall back to option C if needed. |
+| R-7 | Entitlement latency under ingest load (FR-LIM-03) | Measured in Phase 4 on the laptop: p99 14–24 ms idle, 67 ms during 5,400 events/s of ingest. The queries take about 2 ms; the tail is round trips under CPU contention. Re-measure in Phase 6 on separate hardware, and fold the transaction's statements if needed (docs/benchmarks.md). |
 | Q-1 | Billing period: calendar month only, or anniversary billing? | v1 uses calendar month (UTC). Anniversary billing is a later feature. |
 | Q-2 | Currency: one per tenant | Confirm. Multi-currency is a later feature. |
 
