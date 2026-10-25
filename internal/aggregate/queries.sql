@@ -106,6 +106,14 @@ WHERE tenant_id = @tenant_id AND meter_id = @meter_id;
 SELECT through_xid, through_at FROM aggregator_cursors
 WHERE tenant_id = $1 AND meter_id = $2;
 
+-- name: ForceCustomPlans :exec
+-- For the rest of the transaction, plan every query with its real values.
+-- A cached generic plan does not know the cursor, so it can pick the
+-- (customer, occurred_at) index and filter a customer's whole month instead
+-- of reading the few events past the cursor (measured: 124 ms against
+-- 0.07 ms at 20,000 events, docs/benchmarks.md).
+SET LOCAL plan_cache_mode = force_custom_plan;
+
 -- name: UnrolledEventsExist :one
 -- INV-3a: did the invoice count events this meter's rollups have not seen?
 SELECT EXISTS (

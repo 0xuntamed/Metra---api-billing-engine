@@ -79,6 +79,20 @@ func (q *Queries) DBNow(ctx context.Context) (time.Time, error) {
 	return now, err
 }
 
+const forceCustomPlans = `-- name: ForceCustomPlans :exec
+SET LOCAL plan_cache_mode = force_custom_plan
+`
+
+// For the rest of the transaction, plan every query with its real values.
+// A cached generic plan does not know the cursor, so it can pick the
+// (customer, occurred_at) index and filter a customer's whole month instead
+// of reading the few events past the cursor (measured: 124 ms against
+// 0.07 ms at 20,000 events, docs/benchmarks.md).
+func (q *Queries) ForceCustomPlans(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, forceCustomPlans)
+	return err
+}
+
 const meterLimitsAt = `-- name: MeterLimitsAt :many
 SELECT c.external_id AS customer_external_id, pl.soft_limit, pl.hard_limit
 FROM (

@@ -73,6 +73,9 @@ func (s *Service) Entitlement(ctx context.Context, tenantID uuid.UUID, customerE
 	var ent Entitlement
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
+		if err := q.ForceCustomPlans(ctx); err != nil {
+			return err
+		}
 		now, err := q.DBNow(ctx)
 		if err != nil {
 			return err

@@ -34,6 +34,9 @@ func NewChecker(pool *pgxpool.Pool) *Checker {
 func (c *Checker) Check(ctx context.Context, tenantID uuid.UUID, customerExternalID string, meters []meter.Meter, from, to, cutoff time.Time) error {
 	return pgx.BeginTxFunc(ctx, c.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		q := c.q.WithTx(tx)
+		if err := q.ForceCustomPlans(ctx); err != nil {
+			return err
+		}
 		for _, m := range meters {
 			if m.Aggregation == meter.UniqueCount {
 				continue
