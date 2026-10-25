@@ -4,6 +4,11 @@
 //	metrabench ingest -url http://localhost:8080 -key mtr_... [-workers 8 -batch 100 -duration 30s]
 //	    Load test of POST /v1/events (NFR-01 throughput, NFR-02 latency).
 //
+//	metrabench entitlements -url http://localhost:8080 -key mtr_... [-workers 4 -duration 30s]
+//	    Latency of GET /v1/customers/{id}/entitlements/{meter} (FR-LIM-03).
+//	    Creates the meter and the ingest benchmark's customers if missing, so
+//	    run it once before the ingest load and again during it.
+//
 //	metrabench aggregate -database-url postgres://... [-events 10000000]
 //	    Seeds one customer with N events in one month and times every meter
 //	    aggregation over them (NFR-03 early check). Use a throwaway database:
@@ -43,10 +48,12 @@ func main() {
 	switch {
 	case len(os.Args) > 1 && os.Args[1] == "ingest":
 		err = runIngest(ctx, os.Args[2:])
+	case len(os.Args) > 1 && os.Args[1] == "entitlements":
+		err = runEntitlements(ctx, os.Args[2:])
 	case len(os.Args) > 1 && os.Args[1] == "aggregate":
 		err = runAggregate(ctx, os.Args[2:])
 	default:
-		err = errors.New("usage: metrabench ingest|aggregate [flags]")
+		err = errors.New("usage: metrabench ingest|entitlements|aggregate [flags]")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "metrabench:", err)
@@ -179,6 +186,100 @@ func post(ctx context.Context, client *http.Client, url, key string, body []byte
 		statuses[i] = r.Status
 	}
 	return statuses, nil
+}
+
+// benchMeter sums the input tokens of the ingest benchmark's events.
+const benchMeter = "bench_input_tokens"
+
+func runEntitlements(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("entitlements", flag.ContinueOnError)
+	baseURL := fs.String("url", "http://localhost:8080", "metra base URL")
+	key := fs.String("key", os.Getenv("METRA_KEY"), "API key (or METRA_KEY)")
+	workers := fs.Int("workers", 4, "concurrent clients")
+	duration := fs.Duration("duration", 30*time.Second, "test length")
+	customers := fs.Int("customers", 100, "distinct customer IDs, as for ingest")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *key == "" {
+		return errors.New("-key or METRA_KEY is required")
+	}
+	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: *workers}}
+
+	// Setup is idempotent: 409 means it exists already.
+	setup := []struct{ path, body string }{
+		{"/v1/meters", `{"key":"` + benchMeter + `","event_type":"llm.completion","aggregation":"sum","value_property":"input_tokens"}`},
+	}
+	for c := range *customers {
+		setup = append(setup, struct{ path, body string }{"/v1/customers", fmt.Sprintf(`{"external_id":"cus_%d"}`, c)})
+	}
+	for _, s := range setup {
+		status, body, err := call(ctx, client, http.MethodPost, *baseURL+s.path, *key, []byte(s.body))
+		if err != nil {
+			return err
+		}
+		if status != http.StatusCreated && status != http.StatusConflict {
+			return fmt.Errorf("setup %s: status %d: %s", s.path, status, body)
+		}
+	}
+
+	deadline := time.Now().Add(*duration)
+	var (
+		failures  atomic.Int64
+		mu        sync.Mutex
+		latencies []time.Duration
+		wg        sync.WaitGroup
+	)
+	for w := range *workers {
+		wg.Go(func() {
+			rng := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(w))) //nolint:gosec // load-test data, not security
+			var mine []time.Duration
+			for time.Now().Before(deadline) && ctx.Err() == nil {
+				url := fmt.Sprintf("%s/v1/customers/cus_%d/entitlements/%s", *baseURL, rng.IntN(*customers), benchMeter)
+				start := time.Now()
+				status, _, err := call(ctx, client, http.MethodGet, url, *key, nil)
+				lat := time.Since(start)
+				if err != nil || status != http.StatusOK {
+					failures.Add(1)
+					continue
+				}
+				mine = append(mine, lat)
+			}
+			mu.Lock()
+			latencies = append(latencies, mine...)
+			mu.Unlock()
+		})
+	}
+	start := time.Now()
+	wg.Wait()
+	elapsed := time.Since(start)
+
+	slices.Sort(latencies)
+	fmt.Printf("workers=%d duration=%s requests=%d failed=%d rate=%.0f/s\n",
+		*workers, elapsed.Round(time.Millisecond), len(latencies), failures.Load(), float64(len(latencies))/elapsed.Seconds())
+	fmt.Printf("entitlement latency p50=%s p95=%s p99=%s max=%s\n",
+		pct(latencies, 50), pct(latencies, 95), pct(latencies, 99), pct(latencies, 100))
+	if failures.Load() > 0 {
+		return errors.New("some requests failed; results are not valid")
+	}
+	return nil
+}
+
+// call sends one request and returns the status and body.
+func call(ctx context.Context, client *http.Client, method, url, key string, body []byte) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, b, err
 }
 
 func pct(sorted []time.Duration, p int) time.Duration {
