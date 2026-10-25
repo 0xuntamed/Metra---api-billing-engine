@@ -85,6 +85,7 @@ type Invoice struct {
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 	FinalizedAt *time.Time
+	FrontierXid *int64
 }
 
 type InvoiceLine struct {
@@ -122,6 +123,7 @@ type LatePeriod struct {
 	LateEvents         int64
 	FirstSeen          time.Time
 	LastSeen           time.Time
+	MaxXid             int64
 }
 
 type LiveInvoice struct {
