@@ -71,7 +71,7 @@ func (q *Queries) DeleteLines(ctx context.Context, arg DeleteLinesParams) error 
 const finalizeInvoice = `-- name: FinalizeInvoice :exec
 UPDATE invoices
 SET status = 'finalized', finalized_at = $3, cutoff_at = $4, total_minor = $5,
-    content_hash = $6, canonical = $7, updated_at = now()
+    content_hash = $6, canonical = $7, frontier_xid = $8, updated_at = now()
 WHERE tenant_id = $1 AND id = $2 AND status = 'draft'
 `
 
@@ -83,6 +83,7 @@ type FinalizeInvoiceParams struct {
 	TotalMinor  int64
 	ContentHash string
 	Canonical   string
+	FrontierXid *int64
 }
 
 func (q *Queries) FinalizeInvoice(ctx context.Context, arg FinalizeInvoiceParams) error {
@@ -94,12 +95,13 @@ func (q *Queries) FinalizeInvoice(ctx context.Context, arg FinalizeInvoiceParams
 		arg.TotalMinor,
 		arg.ContentHash,
 		arg.Canonical,
+		arg.FrontierXid,
 	)
 	return err
 }
 
 const getInvoice = `-- name: GetInvoice :one
-SELECT i.id, i.tenant_id, i.customer_id, i.period_start, i.period_end, i.status, i.currency, i.cutoff_at, i.total_minor, i.content_hash, i.canonical, i.created_at, i.updated_at, i.finalized_at, c.external_id AS customer_external_id
+SELECT i.id, i.tenant_id, i.customer_id, i.period_start, i.period_end, i.status, i.currency, i.cutoff_at, i.total_minor, i.content_hash, i.canonical, i.created_at, i.updated_at, i.finalized_at, i.frontier_xid, c.external_id AS customer_external_id
 FROM invoices i
 JOIN customers c ON c.id = i.customer_id
 WHERE i.tenant_id = $1 AND i.id = $2
@@ -125,6 +127,7 @@ type GetInvoiceRow struct {
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 	FinalizedAt        *time.Time
+	FrontierXid        *int64
 	CustomerExternalID string
 }
 
@@ -146,6 +149,7 @@ func (q *Queries) GetInvoice(ctx context.Context, arg GetInvoiceParams) (GetInvo
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinalizedAt,
+		&i.FrontierXid,
 		&i.CustomerExternalID,
 	)
 	return i, err
@@ -423,15 +427,17 @@ const listLatePeriods = `-- name: ListLatePeriods :many
 SELECT lp.period_start FROM late_periods lp
 WHERE lp.tenant_id = $1 AND lp.customer_external_id = $2
   AND lp.period_start < $3
-  AND lp.last_seen > coalesce((
-      SELECT max(i.cutoff_at) FROM invoices i
+  AND NOT EXISTS (
+      SELECT 1 FROM invoices i
       JOIN customers c ON c.id = i.customer_id
       WHERE i.tenant_id = $1 AND c.tenant_id = $1
         AND c.external_id = lp.customer_external_id
         AND i.period_start >= lp.period_start
         AND i.status = 'finalized'
         AND NOT EXISTS (SELECT 1 FROM invoice_voids v WHERE v.tenant_id = $1 AND v.invoice_id = i.id)
-  ), '-infinity'::timestamptz)
+        AND lp.last_seen <= i.cutoff_at
+        AND lp.max_xid < coalesce(i.frontier_xid, 0)
+  )
 ORDER BY lp.period_start
 `
 
@@ -441,11 +447,13 @@ type ListLatePeriodsParams struct {
 	Before             time.Time
 }
 
-// Marked months before period with an event ingested after the latest
-// cutoff of the customer's finalized, non-voided invoices for that month or
-// later: each of those has billed the month, or checked it for adjustments,
-// up to its cutoff (ADR-0009). Months already settled are skipped, so most
-// month-end stragglers cost nothing after the month's own invoice.
+// Marked months before period that no finalized, non-voided invoice of the
+// customer, for that month or later, has fully seen. Each of those billed
+// the month, or checked it for adjustments, at its cutoff. It saw every
+// marked event when the latest was ingested by its cutoff (last_seen) and
+// its ingest transaction was below the invoice's frontier, so it had
+// committed (max_xid). Settled months are skipped, so month-end stragglers
+// cost nothing after the month's own invoice (ADR-0009).
 func (q *Queries) ListLatePeriods(ctx context.Context, arg ListLatePeriodsParams) ([]time.Time, error) {
 	rows, err := q.db.Query(ctx, listLatePeriods, arg.TenantID, arg.CustomerExternalID, arg.Before)
 	if err != nil {
@@ -599,6 +607,19 @@ type ReleaseClaimParams struct {
 func (q *Queries) ReleaseClaim(ctx context.Context, arg ReleaseClaimParams) error {
 	_, err := q.db.Exec(ctx, releaseClaim, arg.TenantID, arg.InvoiceID)
 	return err
+}
+
+const snapshotFrontier = `-- name: SnapshotFrontier :one
+SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS frontier
+`
+
+// The oldest transaction still running. Every transaction below it has
+// finished, so its events are visible to the queries that follow (ADR-0009).
+func (q *Queries) SnapshotFrontier(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, snapshotFrontier)
+	var frontier int64
+	err := row.Scan(&frontier)
+	return frontier, err
 }
 
 const upsertDraft = `-- name: UpsertDraft :one

@@ -126,6 +126,13 @@ func (s *Service) Finalize(ctx context.Context, tenantID, id uuid.UUID, expected
 		return Invoice{}, err
 	}
 	period := ingest.MonthOf(inv.PeriodStart)
+	// Read before computing: every ingest below the frontier is visible to
+	// compute, so a later invoice need only recheck marks at or above it
+	// (ADR-0009).
+	frontier, err := s.q.SnapshotFrontier(ctx)
+	if err != nil {
+		return Invoice{}, fmt.Errorf("snapshot frontier: %w", err)
+	}
 	comp, err := s.compute(ctx, tenantID, cust, cur, period, cutoff)
 	if err != nil {
 		return Invoice{}, err
@@ -167,7 +174,7 @@ func (s *Service) Finalize(ctx context.Context, tenantID, id uuid.UUID, expected
 		}
 		if err := q.FinalizeInvoice(ctx, invoicedb.FinalizeInvoiceParams{
 			TenantID: tenantID, ID: id, FinalizedAt: &now, CutoffAt: cutoff,
-			TotalMinor: comp.total, ContentHash: comp.hash, Canonical: string(comp.canonical),
+			TotalMinor: comp.total, ContentHash: comp.hash, Canonical: string(comp.canonical), FrontierXid: &frontier,
 		}); err != nil {
 			return err
 		}

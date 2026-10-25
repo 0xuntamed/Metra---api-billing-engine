@@ -48,13 +48,13 @@ LIMIT @page_limit;
 -- name: MarkLatePeriods :exec
 -- Section 9.3, ADR-0009: record each month that has already ended when one
 -- of its events arrives, in the ingest transaction, with the latest ingest
--- time. Drafts and finalizes adjust a marked month when it has events
--- ingested after the latest cutoff that billed it. Marking does not wait
+-- time and transaction ID. Drafts and finalizes adjust a marked month
+-- unless an invoice has already seen all its events. Marking does not wait
 -- for the month's invoice to be finalized: an event ingested after the
 -- invoice's cutoff but before its finalize commits would then be in
 -- neither. A finalized month is marked too, whatever the clock says.
-INSERT INTO late_periods (tenant_id, customer_external_id, period_start, late_events, last_seen)
-SELECT @tenant_id::uuid, l.customer_external_id, l.period_start, count(*), now()
+INSERT INTO late_periods (tenant_id, customer_external_id, period_start, late_events, last_seen, max_xid)
+SELECT @tenant_id::uuid, l.customer_external_id, l.period_start, count(*), now(), pg_current_xact_id()::text::bigint
 FROM (
     SELECT e.customer_external_id, date_trunc('month', e.occurred_at, 'UTC') AS period_start
     FROM (SELECT unnest(@customer_external_ids::text[]) AS customer_external_id,
@@ -70,4 +70,5 @@ WHERE l.period_start < date_trunc('month', now(), 'UTC')
 GROUP BY l.customer_external_id, l.period_start
 ON CONFLICT (tenant_id, customer_external_id, period_start)
 DO UPDATE SET late_events = late_periods.late_events + EXCLUDED.late_events,
-              last_seen = greatest(late_periods.last_seen, EXCLUDED.last_seen);
+              last_seen = greatest(late_periods.last_seen, EXCLUDED.last_seen),
+              max_xid = greatest(late_periods.max_xid, EXCLUDED.max_xid);

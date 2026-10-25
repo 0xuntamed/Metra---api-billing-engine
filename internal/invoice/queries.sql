@@ -4,6 +4,11 @@
 -- The database clock: the same clock that sets ingested_at (FR-ING-06).
 SELECT clock_timestamp()::timestamptz AS now;
 
+-- name: SnapshotFrontier :one
+-- The oldest transaction still running. Every transaction below it has
+-- finished, so its events are visible to the queries that follow (ADR-0009).
+SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS frontier;
+
 -- name: LockPeriod :exec
 -- Serializes draft and finalize for one customer and period.
 SELECT pg_advisory_xact_lock(hashtextextended(@lock_key::text, 0));
@@ -60,7 +65,7 @@ WHERE tenant_id = $1 AND invoice_id = $2 AND id = $3;
 -- name: FinalizeInvoice :exec
 UPDATE invoices
 SET status = 'finalized', finalized_at = $3, cutoff_at = $4, total_minor = $5,
-    content_hash = $6, canonical = $7, updated_at = now()
+    content_hash = $6, canonical = $7, frontier_xid = $8, updated_at = now()
 WHERE tenant_id = $1 AND id = $2 AND status = 'draft';
 
 -- name: ClaimPeriod :execrows
@@ -91,23 +96,27 @@ WHERE i.tenant_id = $1 AND c.external_id = $2
 ORDER BY i.period_start DESC, i.created_at DESC;
 
 -- name: ListLatePeriods :many
--- Marked months before period with an event ingested after the latest
--- cutoff of the customer's finalized, non-voided invoices for that month or
--- later: each of those has billed the month, or checked it for adjustments,
--- up to its cutoff (ADR-0009). Months already settled are skipped, so most
--- month-end stragglers cost nothing after the month's own invoice.
+-- Marked months before period that no finalized, non-voided invoice of the
+-- customer, for that month or later, has fully seen. Each of those billed
+-- the month, or checked it for adjustments, at its cutoff. It saw every
+-- marked event when the latest was ingested by its cutoff (last_seen) and
+-- its ingest transaction was below the invoice's frontier, so it had
+-- committed (max_xid). Settled months are skipped, so month-end stragglers
+-- cost nothing after the month's own invoice (ADR-0009).
 SELECT lp.period_start FROM late_periods lp
 WHERE lp.tenant_id = @tenant_id AND lp.customer_external_id = @customer_external_id
   AND lp.period_start < @before
-  AND lp.last_seen > coalesce((
-      SELECT max(i.cutoff_at) FROM invoices i
+  AND NOT EXISTS (
+      SELECT 1 FROM invoices i
       JOIN customers c ON c.id = i.customer_id
       WHERE i.tenant_id = @tenant_id AND c.tenant_id = @tenant_id
         AND c.external_id = lp.customer_external_id
         AND i.period_start >= lp.period_start
         AND i.status = 'finalized'
         AND NOT EXISTS (SELECT 1 FROM invoice_voids v WHERE v.tenant_id = @tenant_id AND v.invoice_id = i.id)
-  ), '-infinity'::timestamptz)
+        AND lp.last_seen <= i.cutoff_at
+        AND lp.max_xid < coalesce(i.frontier_xid, 0)
+  )
 ORDER BY lp.period_start;
 
 -- name: ListBilledAdjustments :many

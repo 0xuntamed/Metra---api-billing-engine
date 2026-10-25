@@ -6,12 +6,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/untamedbilal/metra/internal/customer"
 	"github.com/untamedbilal/metra/internal/ingest"
+	"github.com/untamedbilal/metra/internal/ingest/ingestdb"
 	"github.com/untamedbilal/metra/internal/invoice"
 	"github.com/untamedbilal/metra/internal/meter"
 	"github.com/untamedbilal/metra/internal/plan"
@@ -319,6 +322,65 @@ func TestEventsAfterTheCutoffAreAdjusted(t *testing.T) {
 	novDraft, err := e.invoices.Draft(ctx, e.tenant, "cus_1", nov, nil)
 	require.NoError(t, err)
 	assert.Empty(t, adjustmentLines(novDraft), "billed once")
+}
+
+// slowIngest runs ingest's statements for one cus_1 event in a transaction
+// it leaves open, as an ingest that outlives the settle delay would.
+func (e *env) slowIngest(t *testing.T, at time.Time, props string) pgx.Tx {
+	t.Helper()
+	tx, err := e.pool.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	e.seq++
+	id, eventID, hash := uuid.New(), fmt.Sprintf("slow%d", e.seq), make([]byte, 32) // a SHA-256
+	q := ingestdb.New(tx)
+	_, err = q.InsertEventKeys(ctx, ingestdb.InsertEventKeysParams{
+		TenantID: e.tenant, EventIds: []string{eventID}, EventUuids: []uuid.UUID{id},
+		OccurredAts: []time.Time{at}, PayloadHashes: [][]byte{hash},
+	})
+	require.NoError(t, err)
+	require.NoError(t, q.InsertEvents(ctx, ingestdb.InsertEventsParams{
+		Ids: []uuid.UUID{id}, TenantID: e.tenant, EventIds: []string{eventID}, CustomerExternalIds: []string{"cus_1"},
+		EventTypes: []string{"llm.completion"}, OccurredAts: []time.Time{at}, Properties: []string{props}, PayloadHashes: [][]byte{hash},
+	}))
+	require.NoError(t, q.MarkLatePeriods(ctx, ingestdb.MarkLatePeriodsParams{
+		TenantID: e.tenant, CustomerExternalIds: []string{"cus_1"}, OccurredAts: []time.Time{at},
+	}))
+	return tx
+}
+
+// R-1, ADR-0009: an ingest transaction that began before an invoice's
+// cutoff but committed after the invoice was computed is not in the
+// invoice, and its late mark is older than the cutoff. The transaction IDs
+// on the mark and the invoice still get it adjusted, so INV-8 does not rest
+// on the settle delay.
+func TestSlowIngestIsAdjusted(t *testing.T) {
+	e := adjustEnv(t)
+	e.send(t, sepFrom.Add(time.Hour), `{"tokens":2000000}`)
+	slow := e.slowIngest(t, sepFrom.Add(2*time.Hour), `{"tokens":1000}`)
+	time.Sleep(10 * time.Millisecond) // the invoice's cutoff falls after slow began
+
+	sept := e.finalizeMonth(t, "cus_1", sep)
+	require.True(t, sept.CutoffAt.After(e.slowStart(t, slow)))
+	require.True(t, d("2000000").Equal(lineFor(t, sept.Lines, "tokens").Quantity), "the open transaction is not in the invoice")
+	require.NoError(t, slow.Commit(ctx))
+
+	octInv := e.finalizeMonth(t, "cus_1", oct)
+	tokens := lineFor(t, adjustmentLines(octInv), "tokens")
+	assert.True(t, d("1000").Equal(tokens.Quantity))
+	e.assertINV8(t, "cus_1", sep, "tokens")
+	e.assertINV8(t, "cus_1", sep, "calls")
+
+	novInv := e.finalizeMonth(t, "cus_1", nov)
+	assert.Empty(t, adjustmentLines(novInv), "billed once")
+}
+
+// slowStart is when tx began, which is its events' ingested_at.
+func (e *env) slowStart(t *testing.T, tx pgx.Tx) time.Time {
+	t.Helper()
+	var at time.Time
+	require.NoError(t, tx.QueryRow(ctx, `SELECT now()`).Scan(&at))
+	return at
 }
 
 // ADR-0009: an invoice that a later live invoice adjusts cannot be voided
