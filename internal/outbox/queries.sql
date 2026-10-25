@@ -19,16 +19,19 @@ WHERE w.tenant_id = @tenant_id
 -- Claims due deliveries with a lease: they are not due again until the
 -- lease runs out, so a dispatcher that dies mid-request is retried
 -- (at least once, FR-WHK-03), and two dispatchers never send the same
--- attempt (SKIP LOCKED).
+-- attempt (SKIP LOCKED). Deliveries to a disabled endpoint stay pending
+-- and are never sent.
 UPDATE webhook_deliveries d
 SET next_attempt_at = @lease_until::timestamptz,
     attempts = d.attempts + 1
 FROM (
-    SELECT message_id, endpoint_id FROM webhook_deliveries
-    WHERE delivered_at IS NULL AND failed_at IS NULL AND next_attempt_at <= now()
-    ORDER BY next_attempt_at
+    SELECT wd.message_id, wd.endpoint_id FROM webhook_deliveries wd
+    JOIN webhook_endpoints w ON w.id = wd.endpoint_id AND w.tenant_id = wd.tenant_id
+    WHERE wd.delivered_at IS NULL AND wd.failed_at IS NULL AND wd.next_attempt_at <= now()
+      AND w.disabled_at IS NULL
+    ORDER BY wd.next_attempt_at
     LIMIT @batch_size
-    FOR UPDATE SKIP LOCKED
+    FOR UPDATE OF wd SKIP LOCKED
 ) due
 WHERE d.message_id = due.message_id AND d.endpoint_id = due.endpoint_id
 RETURNING d.message_id, d.endpoint_id, d.tenant_id, d.attempts;

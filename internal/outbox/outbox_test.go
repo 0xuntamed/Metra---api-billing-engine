@@ -152,6 +152,28 @@ func TestGivesUpAfterMaxAttempts(t *testing.T) {
 	assert.Equal(t, int32(500), *status)
 }
 
+// Disabling an endpoint also stops its pending retries: the tenant turned
+// it off, so nothing more goes to that URL.
+func TestDisabledEndpointGetsNoRetries(t *testing.T) {
+	e := newEnv(t)
+	rcv := newReceiver(t, 500)
+	ep, err := e.endpoints.Create(ctx, e.tenant, rcv.srv.URL, []string{outbox.EventInvoiceFinalized})
+	require.NoError(t, err)
+	e.enqueue(t, outbox.EventInvoiceFinalized, map[string]any{})
+
+	d := dispatcher(e, outbox.DispatcherOptions{})
+	n, err := d.RunOnce(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n, "the first attempt fails")
+
+	_, err = e.endpoints.Disable(ctx, e.tenant, ep.ID)
+	require.NoError(t, err)
+	n, err = d.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, n, "no retry to a disabled endpoint")
+	assert.Len(t, rcv.got, 1)
+}
+
 // Backoff: a failed delivery is not retried before its next attempt time.
 func TestBackoffDelaysRetry(t *testing.T) {
 	e := newEnv(t)
