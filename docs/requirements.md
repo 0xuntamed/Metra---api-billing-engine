@@ -2,7 +2,7 @@
 
 **Document type:** Requirements and design specification
 **Audience:** The developer (Bilal) and Claude Code
-**Status:** v1.1 — ready for implementation (spec gaps from v1.0 resolved, see section 18)
+**Status:** v1.2 — Phase 4 decisions folded in (see section 18)
 **Working name:** Metra (change it at any time)
 
 ---
@@ -345,7 +345,7 @@ erDiagram
 | ID | Requirement |
 |---|---|
 | FR-AGG-01 | An aggregator worker builds **hourly rollups** per `(tenant, customer, meter, hour)`. |
-| FR-AGG-02 | The worker is **restart safe** and **multi-instance safe**. Events are append-only (FR-ING-07), so progress is **not** marked on event rows. Each tenant has a cursor row `aggregator_cursors(tenant_id, rolled_up_through)`. A worker claims a tenant with `FOR UPDATE SKIP LOCKED`, reads events with `ingested_at` in `(rolled_up_through, now() − settle_delay]`, upserts the rollups, and moves the cursor, **all in one transaction**. The settle delay is the same as TL-4. |
+| FR-AGG-02 | The worker is **restart safe** and **multi-instance safe**. Events are append-only (FR-ING-07), so progress is **not** marked on event rows. Each event records its ingest transaction ID (`ingest_xid`). Each meter has a cursor row `aggregator_cursors(tenant_id, meter_id, through_xid, through_at)`. A worker claims a meter with `FOR UPDATE SKIP LOCKED` and takes the events with `ingest_xid` above `through_xid` and below the oldest running transaction, so every one of them has committed. It upserts the rollups and moves the cursor, **all in one transaction**. No settle delay is needed. A transaction left open anywhere in the database holds the cursor back; the worker logs a warning after a minute. See ADR-0008. |
 | FR-AGG-03 | A late event updates the rollup for its **original hour** (based on `occurred_at`). |
 | FR-AGG-04 | Rollups are a **cache**. The dashboard reads them. Invoices do **not** read them (see INV-3). |
 | FR-AGG-05 | Rollups store `count`, `sum`, and `max` exactly (a late event merges with `+` or `greatest`). Hourly `unique_count` cannot be merged across hours, so its rollup is for display only and is **excluded** from INV-3. |
@@ -358,12 +358,12 @@ erDiagram
 | FR-INV-02 | A **draft** can be created and recreated at any time for any period. It is cheap and has no side effects. |
 | FR-INV-03 | **Finalize** freezes the invoice. It stores `cutoff_at`, all lines, the total, and a `content_hash` (SHA-256 of canonical JSON, see 7.6.1). |
 | FR-INV-04 | A finalized invoice **never changes**. No update. No delete. |
-| FR-INV-05 | **Void** inserts a row in `invoice_voids` (the reversing record). It does not update or delete the invoice row or its lines, so the trigger in INV-2 stays strict. "Voided" is derived: an invoice is voided if it has an `invoice_voids` row. Void is idempotent. |
+| FR-INV-05 | **Void** inserts a row in `invoice_voids` (the reversing record). It does not update or delete the invoice row or its lines, so the trigger in INV-2 stays strict. "Voided" is derived: an invoice is voided if it has an `invoice_voids` row. Void is idempotent. Void is refused (`409 has_adjustments`) while a later live invoice carries adjustment lines against the invoice: void that one first, or the replacement would bill the late events twice (ADR-0009). |
 | FR-INV-06 | Finalize is **idempotent**. A second call returns the same invoice. |
 | FR-INV-07 | Each usage line stores a **lineage**: customer, meter, time window (`occurred_at` range of the period part), filters, and `cutoff_at` (only events with `ingested_at <= cutoff_at`). This is enough to re-run the exact query. |
 | FR-INV-08 | An invoice can be exported as **PDF** and as **canonical JSON**. |
 | FR-INV-09 | A period is **eligible to finalize** only after its watermark (`period_end + grace`). Default grace is 24 hours. |
-| FR-INV-10 | Events for a closed period that arrive after finalization create an **adjustment line** on the **next** invoice. See section 9. |
+| FR-INV-10 | Events for a closed period that the finalized invoice did not see (ingested after its cutoff, or committed after it was computed) create an **adjustment line** on the **next** invoice. See section 9.3 and ADR-0009. |
 | FR-INV-11 | A customer has **at most one** finalized, non-voided invoice per period (enforced in the database). After a void, a replacement invoice for that period can be drafted and finalized. Its `prior_quantity` baseline for later adjustments comes from the replacement, not the voided invoice. |
 
 ```mermaid
@@ -416,15 +416,16 @@ The content hash proves "same input, same invoice" (section 1), so it must cover
 |---|---|
 | FR-WHK-01 | Events: `invoice.finalized`, `invoice.voided`, `threshold.reached`. |
 | FR-WHK-02 | Use the **transactional outbox** pattern. The outbox row is written in the same transaction as the state change. |
-| FR-WHK-03 | Delivery is **at least once** with exponential backoff. Each message has an ID so receivers can deduplicate. |
-| FR-WHK-04 | Sign each request with HMAC-SHA256. |
+| FR-WHK-03 | Delivery is **at least once** with exponential backoff (10 s doubling to 6 h, with jitter; give up after 15 attempts). Each message has an ID (`Metra-Message-Id`) so receivers can deduplicate. Disabling an endpoint stops new deliveries and pending retries. |
+| FR-WHK-04 | Sign each request with HMAC-SHA256: `Metra-Signature: v1=hex(HMAC(secret, timestamp + "." + body))`, with `Metra-Timestamp` in Unix seconds. The secret is shown once, at creation. |
+| FR-WHK-05 | Endpoint URLs must use `https` and carry no credentials. Delivery refuses non-public addresses at connect time and never follows redirects. `METRA_WEBHOOK_ALLOW_INSECURE=true` lifts this for local development only. See ADR-0010. |
 
 ### 7.10 Entitlements and limits (`LIM`) — Phase 4
 
 | ID | Requirement |
 |---|---|
-| FR-LIM-01 | `GET /v1/customers/{id}/entitlements/{meter}` returns used, limit, and remaining. |
-| FR-LIM-02 | A plan can define a **soft limit** (alert) and a **hard limit** (the tenant decides to block). |
+| FR-LIM-01 | `GET /v1/customers/{id}/entitlements/{meter}` returns used, limit, and remaining for the current calendar month (UTC). An unknown customer or meter is `404`. |
+| FR-LIM-02 | A plan version can define, per meter, a **soft limit** (alert) and a **hard limit** (the tenant decides to block). Limits are part of the version and never change. Only `count`, `sum` and `max` meters can have limits. Reaching a level sends `threshold.reached` once per customer, meter, month, and level. |
 | FR-LIM-03 | The check must answer in under 50 ms at p99 (use rollups plus a recent-events delta). |
 
 ### 7.11 Dashboard (`UI`)
@@ -523,6 +524,7 @@ Round once per line (MR-3).
 |---|---|---|---|
 | Event time | `occurred_at` | Client | Which period an event belongs to |
 | Ingest time | `ingested_at` | Database | Which events an invoice **includes** (cutoff) |
+| Ingest transaction | `ingest_xid` | Database | Which events the rollups and a finalized invoice have certainly seen (ADR-0008, ADR-0009) |
 
 ### 9.2 Period lifecycle
 
@@ -539,10 +541,13 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    N[New event arrives] --> Q{Period of<br/>occurred_at<br/>finalized?}
-    Q -- No --> OK[Normal path:<br/>counts in the draft<br/>for its own period]
-    Q -- Yes --> AD[Mark as late-for-closed-period]
-    AD --> NX[Next invoice gets an<br/>adjustment line:<br/>rated under the plan version<br/>of the ORIGINAL period]
+    N[New event arrives] --> Q{Month of<br/>occurred_at<br/>ended?}
+    Q -- No --> OK[Normal path:<br/>counts in the invoice<br/>for its own month]
+    Q -- Yes --> AD[Mark the month in late_periods,<br/>in the same transaction]
+    AD --> S{Month finalized,<br/>and the invoice<br/>saw the event?}
+    S -- Not finalized yet --> OK
+    S -- Saw it --> DONE[Already billed]
+    S -- Did not see it --> NX[Next invoice gets an<br/>adjustment line:<br/>rated under the plan version<br/>of the ORIGINAL period]
 ```
 
 **Rules:**
@@ -551,7 +556,9 @@ flowchart TD
 - **TL-2:** An adjustment line names the original period and links to its events (lineage).
 - **TL-3:** Because tiers can be non-linear, compute the adjustment as: `rate(all usage incl. late) − rate(usage already billed)`. Do not rate the late events alone. The same rule handles `max` and `unique_count` meters, where the late events cannot be aggregated alone either.
 - **TL-3a:** An adjustment line stores `prior_quantity` (the quantity already billed for that meter and period part, across the original line and earlier adjustments) and `quantity` (recomputed quantity − `prior_quantity`). Its lineage is the original window with the **new** invoice's `cutoff_at`. If the recomputed quantity equals `prior_quantity`, no adjustment line is created (for example, a late event that does not change a `max`).
-- **TL-4:** Finalize uses `cutoff_at = now() − settle_delay` (default 5 seconds). The settle delay makes sure in-flight transactions have committed. Store `cutoff_at` in the invoice.
+- **TL-4:** Finalize uses `cutoff_at = now() − settle_delay` (default 5 seconds). The settle delay lets in-flight ingest transactions commit first, so fewer events need adjustments. It is not needed for correctness: TL-6 adjusts any event the invoice missed. Store `cutoff_at` in the invoice.
+- **TL-5:** In the ingest transaction, every event whose month has ended (or whose month has a live invoice) marks `late_periods(tenant, customer, month)`, raising `last_seen` to the ingest time and `max_xid` to the ingest transaction ID. Whether the month is finalized yet does not matter, so ingest cannot race finalize.
+- **TL-6:** Finalize stores `frontier_xid`, the oldest transaction still running when it computed the invoice. A marked month is **settled** when a finalized, non-voided invoice for that month or later has `last_seen <= cutoff_at` and `max_xid < frontier_xid`: it saw every marked event. Drafts and finalizes compute adjustments only for months that are not settled.
 
 ### 9.4 Exactly-once effect
 
@@ -593,7 +600,7 @@ These are checked by tests and by a background **reconciliation job**.
 |---|---|
 | INV-1 | No two events share `(tenant_id, event_id)`. Every row in `events` has exactly one row in `event_keys`, and the reverse. |
 | INV-2 | A finalized invoice never changes. Its `content_hash` always matches its content. |
-| INV-3 | At finalize, the rollups are checked against **raw events**. (a) If the tenant's `rolled_up_through` is earlier than `cutoff_at`, finalize fails with the retryable error `rollups_behind`. This is lag, not corruption, so there is no alert. (b) Otherwise, in one `REPEATABLE READ` snapshot, raw events with `ingested_at <= rolled_up_through` are aggregated per hour and compared with the rollups for the period (`count`, `sum`, `max` meters, FR-AGG-05). Comparing at `rolled_up_through` instead of `cutoff_at` avoids false failures from events ingested between the two. Any mismatch makes finalize **fail** and raises an alert. The invoice itself always uses `cutoff_at`. |
+| INV-3 | At finalize, the rollups are checked against **raw events**, per `count`, `sum` and `max` meter (FR-AGG-05), in one `REPEATABLE READ` snapshot. (a) If the invoice counted an event the meter's rollups have not seen (`ingested_at <= cutoff_at` and `ingest_xid > through_xid`), finalize fails with the retryable error `rollups_behind`. This is lag, not corruption, so there is no alert. (b) Otherwise, raw events with `ingest_xid <= through_xid` are aggregated per hour and compared with the rollups for the period. Comparing at the cursor instead of `cutoff_at` avoids false failures from events ingested between the two. Any mismatch makes finalize **fail** (`reconciliation_failed`) and raises an alert. The invoice itself always uses `cutoff_at`. |
 | INV-4 | For each usage line, the meter's aggregation over its lineage events equals the line quantity. For an adjustment line, it equals `prior_quantity + quantity`. (FR-EXP-03) |
 | INV-5 | Invoice total = sum of line amounts. |
 | INV-6 | Rating is deterministic: the same input always gives the same output. |
@@ -621,8 +628,8 @@ Base path: `/v1`. Auth: `Authorization: Bearer <api_key>`. Format: JSON. Errors 
 | Invoices | `GET /invoices/{id}`, `/pdf`, `/json` | Read and export. |
 | Explain | `GET /invoices/{id}/lines/{line_id}/explain` | Steps and events. |
 | Simulator | `POST /simulations`, `GET /simulations/{id}` | Run and read a simulation. |
-| Entitlements | `GET /customers/{id}/entitlements/{meter}` | Phase 4. |
-| Webhooks | `POST /webhooks/endpoints` | Phase 4. |
+| Entitlements | `GET /customers/{id}/entitlements/{meter}` | Used, limits, and remaining this month. |
+| Webhooks | `POST /webhooks/endpoints`, `GET /webhooks/endpoints`, `POST /webhooks/endpoints/{id}/disable` | Manage webhook endpoints. The signing secret is returned once. |
 
 **Example: ingest request**
 
@@ -708,6 +715,7 @@ metra/
 │  ├─ explain/               # line steps + lineage queries
 │  ├─ simulate/              # replay under candidate plan
 │  ├─ outbox/                # outbox writer + webhook worker
+│  ├─ limit/                 # limits, entitlements, threshold alerts
 │  ├─ httpapi/               # handlers, middleware, error shape
 │  └─ platform/              # config, db, logging, metrics
 ├─ migrations/               # SQL migrations
@@ -800,6 +808,7 @@ flowchart LR
 - Finalize with a stopped aggregator fails with `rollups_behind` and no alert. (INV-3a)
 - A deliberately corrupted rollup makes finalize fail with an alert. (INV-3b)
 - A webhook receiver that returns `500` twice then `200` gets the message delivered, and deduplication by message ID works.
+- *(Added in v1.2.)* An event ingested after an invoice's cutoff, or by a transaction that commits after the invoice was computed, is adjusted on the next invoice, once. (TL-5, TL-6, INV-8)
 
 ### Phase 5 — Simulator and dashboard
 
@@ -861,7 +870,7 @@ Also create a short `CLAUDE.md` in the repo root that says: "The source of truth
 
 | # | Item | Note |
 |---|---|---|
-| R-1 | Cutoff and in-flight transactions | `now() − settle_delay` is a pragmatic fix. It assumes every ingest transaction commits within the settle delay. The aggregator cursor (FR-AGG-02) relies on the same assumption. A stricter method uses a commit-ordered sequence. Review in Phase 4. |
+| R-1 | Cutoff and in-flight transactions | **Resolved in Phase 4.** The aggregator and the late-event marks use transaction IDs, which no commit order can skip (ADR-0008, ADR-0009). The settle delay (TL-4) now only keeps adjustments rare. Remaining risk: one long-open transaction stops the rollups, so finalize answers `rollups_behind` until it ends; the worker warns about it. |
 | R-2 | Hot partitions and large tables | Monthly partitions help. Review the index plan in Phase 6. `event_keys` is unpartitioned and grows without limit. Review its size and an archival plan in Phase 6. |
 | R-3 | Rollup contention on hot customers | The worker batches by key. Measure in Phase 4. |
 | R-4 | Proration rules differ by business | Keep proration in one function with tests. Make it configurable later. The v1 defaults are in FR-PLN-08 (allowance and commit prorated, tier thresholds not). Confirm them before Phase 2. |
@@ -900,3 +909,13 @@ This extension is optional. It must not delay the core engine.
 | 8 | "Byte-identical invoice" was undefined, since IDs and timestamps vary. | Canonical JSON rules: fields included and excluded, encoding, line order. | 7.6.1 |
 | 9 | Events used `customer_id: "cus_acme"`, but the schema had a UUID. | Events carry the tenant's `external_id`. Unknown customers are accepted. | FR-ING-02, ER diagram |
 | 10 | NFR-03 risk found only in Phase 6. | Measured in Phase 1, with an ADR before Phase 3 if it is too slow. | Phase 1, R-6 |
+
+### v1.2 — Phase 4 decisions
+
+| # | Issue | Resolution | Where |
+|---|---|---|---|
+| 1 | A time-based aggregator cursor could skip an ingest transaction that committed late (R-1). | Events record `ingest_xid`. One cursor per meter, by transaction ID, below the oldest running transaction. | FR-AGG-02, INV-3, ADR-0008 |
+| 2 | Marking only months that were already finalized missed events ingested between an invoice's cutoff and its finalize commit. | Ingest marks every ended month. A month is settled only when a finalized invoice saw all its marks, by time and transaction ID. | FR-INV-10, 9.3 (TL-4..6), ADR-0009 |
+| 3 | Voiding an invoice that a later invoice adjusts, then replacing it, would bill late events twice. | Void answers `409 has_adjustments` until the adjusting invoice is voided. | FR-INV-05, ADR-0009 |
+| 4 | Where limits live, and for which meters, was open. | Limits are part of a plan version, per `count`, `sum` or `max` meter, per calendar month, never enforced. | FR-LIM-01, 02, ADR-0010 |
+| 5 | Tenant-supplied webhook URLs could reach private networks. | `https` only, connect-time address check, no redirects. | FR-WHK-05, ADR-0010 |
