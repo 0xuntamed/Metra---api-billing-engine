@@ -81,17 +81,25 @@ func (q *Queries) DBNow(ctx context.Context) (time.Time, error) {
 
 const meterLimitsAt = `-- name: MeterLimitsAt :many
 SELECT c.external_id AS customer_external_id, pl.soft_limit, pl.hard_limit
-FROM plan_limits pl
-JOIN subscriptions s ON s.plan_version_id = pl.plan_version_id AND s.tenant_id = pl.tenant_id
-JOIN customers c ON c.id = s.customer_id
-WHERE pl.tenant_id = $1 AND pl.meter_id = $2
-  AND s.starts_at <= $3 AND (s.ends_at IS NULL OR s.ends_at > $3)
+FROM (
+    SELECT DISTINCT e.customer_external_id FROM events e
+    WHERE e.tenant_id = $1 AND e.ingest_xid > $2 AND e.ingest_xid <= $3
+      AND e.event_type = $4
+) touched
+JOIN customers c ON c.tenant_id = $1 AND c.external_id = touched.customer_external_id
+JOIN subscriptions s ON s.tenant_id = $1 AND s.customer_id = c.id
+JOIN plan_limits pl ON pl.tenant_id = $1 AND pl.plan_version_id = s.plan_version_id
+WHERE pl.meter_id = $5
+  AND s.starts_at <= $6 AND (s.ends_at IS NULL OR s.ends_at > $6)
 `
 
 type MeterLimitsAtParams struct {
-	TenantID uuid.UUID
-	MeterID  uuid.UUID
-	At       time.Time
+	TenantID  uuid.UUID
+	AfterXid  int64
+	UptoXid   int64
+	EventType string
+	MeterID   uuid.UUID
+	At        time.Time
 }
 
 type MeterLimitsAtRow struct {
@@ -100,9 +108,18 @@ type MeterLimitsAtRow struct {
 	HardLimit          *decimal.Decimal
 }
 
-// Every customer with a limit on a meter at a moment.
+// The customers in an aggregator batch with a limit on its meter at a
+// moment. Usage only grows when a customer's events are rolled up, so the
+// batch's own customers are the only ones that can cross a threshold.
 func (q *Queries) MeterLimitsAt(ctx context.Context, arg MeterLimitsAtParams) ([]MeterLimitsAtRow, error) {
-	rows, err := q.db.Query(ctx, meterLimitsAt, arg.TenantID, arg.MeterID, arg.At)
+	rows, err := q.db.Query(ctx, meterLimitsAt,
+		arg.TenantID,
+		arg.AfterXid,
+		arg.UptoXid,
+		arg.EventType,
+		arg.MeterID,
+		arg.At,
+	)
 	if err != nil {
 		return nil, err
 	}

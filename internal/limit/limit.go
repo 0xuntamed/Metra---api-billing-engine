@@ -213,7 +213,10 @@ func Thresholds() func(ctx context.Context, tx pgx.Tx, b aggregate.Batch) error 
 			return nil
 		}
 		q := limitdb.New(tx)
-		limits, err := q.MeterLimitsAt(ctx, limitdb.MeterLimitsAtParams{TenantID: b.TenantID, MeterID: b.Meter.ID, At: b.At})
+		limits, err := q.MeterLimitsAt(ctx, limitdb.MeterLimitsAtParams{
+			TenantID: b.TenantID, AfterXid: b.AfterXID, UptoXid: b.UptoXID, EventType: b.Meter.EventType,
+			MeterID: b.Meter.ID, At: b.At,
+		})
 		if err != nil {
 			return fmt.Errorf("meter limits: %w", err)
 		}

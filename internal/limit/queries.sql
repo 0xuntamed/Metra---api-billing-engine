@@ -45,12 +45,19 @@ WHERE pl.tenant_id = @tenant_id AND pl.meter_id = @meter_id
   AND s.starts_at <= @at AND (s.ends_at IS NULL OR s.ends_at > @at);
 
 -- name: MeterLimitsAt :many
--- Every customer with a limit on a meter at a moment.
+-- The customers in an aggregator batch with a limit on its meter at a
+-- moment. Usage only grows when a customer's events are rolled up, so the
+-- batch's own customers are the only ones that can cross a threshold.
 SELECT c.external_id AS customer_external_id, pl.soft_limit, pl.hard_limit
-FROM plan_limits pl
-JOIN subscriptions s ON s.plan_version_id = pl.plan_version_id AND s.tenant_id = pl.tenant_id
-JOIN customers c ON c.id = s.customer_id
-WHERE pl.tenant_id = @tenant_id AND pl.meter_id = @meter_id
+FROM (
+    SELECT DISTINCT e.customer_external_id FROM events e
+    WHERE e.tenant_id = @tenant_id AND e.ingest_xid > @after_xid AND e.ingest_xid <= @upto_xid
+      AND e.event_type = @event_type
+) touched
+JOIN customers c ON c.tenant_id = @tenant_id AND c.external_id = touched.customer_external_id
+JOIN subscriptions s ON s.tenant_id = @tenant_id AND s.customer_id = c.id
+JOIN plan_limits pl ON pl.tenant_id = @tenant_id AND pl.plan_version_id = s.plan_version_id
+WHERE pl.meter_id = @meter_id
   AND s.starts_at <= @at AND (s.ends_at IS NULL OR s.ends_at > @at);
 
 -- name: RecordThreshold :execrows

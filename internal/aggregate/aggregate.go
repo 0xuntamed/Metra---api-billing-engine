@@ -54,6 +54,9 @@ type Batch struct {
 	Meter    meter.Meter
 	// At is the database time of the batch's safe point.
 	At time.Time
+	// The batch rolled up the tenant's events with ingest_xid in
+	// (AfterXID, UptoXID].
+	AfterXID, UptoXID int64
 }
 
 // Worker rolls up events into meter_rollups. Any number of workers may run
@@ -237,7 +240,9 @@ func (w *Worker) step(ctx context.Context, tenantID uuid.UUID, m meter.Meter) (d
 			return fmt.Errorf("roll up %s: %w", m.Key, err)
 		}
 		if w.onBatch != nil {
-			if err := w.onBatch(ctx, tx, Batch{TenantID: tenantID, Meter: m, At: f.At}); err != nil {
+			if err := w.onBatch(ctx, tx, Batch{
+				TenantID: tenantID, Meter: m, At: f.At, AfterXID: cur.ThroughXid, UptoXID: upto,
+			}); err != nil {
 				return err
 			}
 		}
