@@ -10,3 +10,12 @@ SELECT *
 FROM customers
 WHERE tenant_id = $1
   AND external_id = $2;
+
+-- name: ListCustomers :many
+-- By external ID, after a keyset position.
+SELECT *
+FROM customers
+WHERE tenant_id = @tenant_id
+  AND external_id > @after::text
+ORDER BY external_id
+LIMIT @lim;

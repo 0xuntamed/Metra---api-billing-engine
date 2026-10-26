@@ -26,6 +26,7 @@ import (
 	"github.com/untamedbilal/metra/internal/outbox"
 	"github.com/untamedbilal/metra/internal/plan"
 	"github.com/untamedbilal/metra/internal/platform/logging"
+	"github.com/untamedbilal/metra/internal/simulate"
 	"github.com/untamedbilal/metra/internal/testutil/pgtest"
 )
 
@@ -56,6 +57,7 @@ type api struct {
 	svc  *auth.Service
 	logs *syncBuffer
 	agg  *aggregate.Worker
+	sims *simulate.Service
 }
 
 func newAPI(t *testing.T) *api {
@@ -65,21 +67,24 @@ func newAPI(t *testing.T) *api {
 	require.NoError(t, err)
 	logs := &syncBuffer{}
 	svc := auth.NewService(pool)
+	// Tests bill events right after sending them: no settle delay.
+	invoices := invoice.NewService(pool, invoice.Options{SettleDelay: time.Microsecond})
+	sims := simulate.NewService(pool, invoices, simulate.Options{SettleDelay: time.Microsecond})
 	srv := httptest.NewServer(NewHandler(Deps{
-		Logger:    logging.New(logs, slog.LevelDebug),
-		Auth:      svc,
-		Customers: customer.NewService(pool),
-		Meters:    meter.NewService(pool),
-		Events:    ingest.NewService(pool, ingest.Options{}),
-		Plans:     plan.NewService(pool),
-		// Tests bill events right after sending them: no settle delay.
-		Invoices: invoice.NewService(pool, invoice.Options{SettleDelay: time.Microsecond}),
-		Webhooks: outbox.NewEndpoints(pool, false),
-		Limits:   limit.NewService(pool),
-		DB:       pool,
+		Logger:      logging.New(logs, slog.LevelDebug),
+		Auth:        svc,
+		Customers:   customer.NewService(pool),
+		Meters:      meter.NewService(pool),
+		Events:      ingest.NewService(pool, ingest.Options{}),
+		Plans:       plan.NewService(pool),
+		Invoices:    invoices,
+		Simulations: sims,
+		Webhooks:    outbox.NewEndpoints(pool, false),
+		Limits:      limit.NewService(pool),
+		DB:          pool,
 	}))
 	t.Cleanup(srv.Close)
-	return &api{srv: srv, svc: svc, logs: logs, agg: aggregate.NewWorker(pool, aggregate.Options{OnBatch: limit.Thresholds()})}
+	return &api{srv: srv, svc: svc, logs: logs, agg: aggregate.NewWorker(pool, aggregate.Options{OnBatch: limit.Thresholds()}), sims: sims}
 }
 
 func (a *api) call(t *testing.T, method, path, key, body string) (int, map[string]any) {

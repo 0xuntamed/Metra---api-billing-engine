@@ -68,3 +68,45 @@ func (q *Queries) GetCustomer(ctx context.Context, arg GetCustomerParams) (Custo
 	)
 	return i, err
 }
+
+const listCustomers = `-- name: ListCustomers :many
+SELECT id, tenant_id, external_id, name, created_at
+FROM customers
+WHERE tenant_id = $1
+  AND external_id > $2::text
+ORDER BY external_id
+LIMIT $3
+`
+
+type ListCustomersParams struct {
+	TenantID uuid.UUID
+	After    string
+	Lim      int32
+}
+
+// By external ID, after a keyset position.
+func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([]Customer, error) {
+	rows, err := q.db.Query(ctx, listCustomers, arg.TenantID, arg.After, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Customer
+	for rows.Next() {
+		var i Customer
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.ExternalID,
+			&i.Name,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

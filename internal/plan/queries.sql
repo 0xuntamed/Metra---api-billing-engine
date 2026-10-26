@@ -130,3 +130,9 @@ FROM plan_limits pl
 JOIN meters m ON m.id = pl.meter_id
 WHERE pl.tenant_id = $1 AND pl.plan_version_id = $2
 ORDER BY m.key;
+
+-- name: ListPlans :many
+SELECT * FROM plans
+WHERE tenant_id = @tenant_id
+ORDER BY key
+LIMIT @lim;

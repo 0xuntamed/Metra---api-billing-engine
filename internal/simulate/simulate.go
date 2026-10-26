@@ -70,9 +70,11 @@ type Simulation struct {
 	PlanKey            string
 	Version            int
 	CandidateVersionID uuid.UUID
-	CustomerIDs        []string
-	Status             string
-	Attempts           int
+	// Currency is the tenant's: the unit of every amount.
+	Currency    string
+	CustomerIDs []string
+	Status      string
+	Attempts    int
 	// CutoffAt is the cutoff for customers on the draft basis, fixed when
 	// the simulation first starts.
 	CutoffAt  *time.Time
@@ -307,7 +309,7 @@ func clampPage(limit int) int {
 func fromRow(r simulatedb.ListSimulationsRow) Simulation {
 	sim := Simulation{
 		ID: r.ID, Period: ingest.MonthOf(r.PeriodStart), PlanKey: r.PlanKey, Version: int(r.Version),
-		CandidateVersionID: r.CandidatePlanVersionID, CustomerIDs: r.CustomerIds, Status: r.Status,
+		CandidateVersionID: r.CandidatePlanVersionID, Currency: r.Currency, CustomerIDs: r.CustomerIds, Status: r.Status,
 		Attempts: int(r.Attempts), CutoffAt: r.CutoffAt, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt,
 		FinishedAt: r.FinishedAt,
 	}

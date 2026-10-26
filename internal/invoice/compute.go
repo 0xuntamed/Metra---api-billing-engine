@@ -201,15 +201,24 @@ func (s *Service) customerAndCurrency(ctx context.Context, tenantID uuid.UUID, e
 	if err != nil {
 		return customer.Customer{}, money.Currency{}, err
 	}
-	tenant, err := s.tenants.GetTenant(ctx, tenantID)
+	cur, err := s.currency(ctx, tenantID)
 	if err != nil {
 		return customer.Customer{}, money.Currency{}, err
 	}
+	return cust, cur, nil
+}
+
+// currency is the tenant's currency, the unit of all its amounts.
+func (s *Service) currency(ctx context.Context, tenantID uuid.UUID) (money.Currency, error) {
+	tenant, err := s.tenants.GetTenant(ctx, tenantID)
+	if err != nil {
+		return money.Currency{}, err
+	}
 	cur, ok := money.Lookup(tenant.Currency)
 	if !ok {
-		return customer.Customer{}, money.Currency{}, fmt.Errorf("tenant currency %q is not in the ISO 4217 table", tenant.Currency)
+		return money.Currency{}, fmt.Errorf("tenant currency %q is not in the ISO 4217 table", tenant.Currency)
 	}
-	return cust, cur, nil
+	return cur, nil
 }
 
 // cutoffNow is the database clock minus the settle delay (TL-4), at the

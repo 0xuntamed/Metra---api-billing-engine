@@ -123,6 +123,9 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	go ingest.MaintainPartitions(ctx, pool, log, partitionCheckInterval)
 
+	invoices := invoice.NewService(pool, invoice.Options{
+		SettleDelay: cfg.SettleDelay, FinalizeGrace: cfg.FinalizeGrace, Logger: log,
+	})
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: httpapi.NewHandler(httpapi.Deps{
@@ -132,12 +135,12 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			Meters:    meter.NewService(pool),
 			Events:    ingest.NewService(pool, ingest.Options{MaxFuture: cfg.IngestMaxFuture}),
 			Plans:     plan.NewService(pool),
-			Invoices: invoice.NewService(pool, invoice.Options{
-				SettleDelay: cfg.SettleDelay, FinalizeGrace: cfg.FinalizeGrace, Logger: log,
-			}),
-			Webhooks: outbox.NewEndpoints(pool, cfg.WebhookAllowInsecure),
-			Limits:   limit.NewService(pool),
-			DB:       pool,
+			Invoices:  invoices,
+			// The API queues and reads simulations; workers run them.
+			Simulations: simulate.NewService(pool, invoices, simulate.Options{SettleDelay: cfg.SettleDelay, Logger: log}),
+			Webhooks:    outbox.NewEndpoints(pool, cfg.WebhookAllowInsecure),
+			Limits:      limit.NewService(pool),
+			DB:          pool,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,

@@ -159,10 +159,11 @@ func (q *Queries) FailExhausted(ctx context.Context, maxAttempts int32) (int64, 
 }
 
 const getSimulation = `-- name: GetSimulation :one
-SELECT s.id, s.period_start, s.candidate_plan_version_id, p.key AS plan_key, v.version,
+SELECT s.id, s.period_start, s.candidate_plan_version_id, p.key AS plan_key, v.version, t.currency,
        s.customer_ids, s.status, s.attempts, s.cutoff_at, s.error_code, s.customers, s.skipped,
        s.current_total_minor, s.simulated_total_minor, s.created_at, s.started_at, s.finished_at
 FROM simulations s
+JOIN tenants t ON t.id = s.tenant_id
 JOIN plan_versions v ON v.id = s.candidate_plan_version_id AND v.tenant_id = s.tenant_id
 JOIN plans p ON p.id = v.plan_id
 WHERE s.tenant_id = $1 AND s.id = $2
@@ -179,6 +180,7 @@ type GetSimulationRow struct {
 	CandidatePlanVersionID uuid.UUID
 	PlanKey                string
 	Version                int32
+	Currency               string
 	CustomerIds            []string
 	Status                 string
 	Attempts               int32
@@ -202,6 +204,7 @@ func (q *Queries) GetSimulation(ctx context.Context, arg GetSimulationParams) (G
 		&i.CandidatePlanVersionID,
 		&i.PlanKey,
 		&i.Version,
+		&i.Currency,
 		&i.CustomerIds,
 		&i.Status,
 		&i.Attempts,
@@ -343,10 +346,11 @@ func (q *Queries) ListResults(ctx context.Context, arg ListResultsParams) ([]Lis
 }
 
 const listSimulations = `-- name: ListSimulations :many
-SELECT s.id, s.period_start, s.candidate_plan_version_id, p.key AS plan_key, v.version,
+SELECT s.id, s.period_start, s.candidate_plan_version_id, p.key AS plan_key, v.version, t.currency,
        s.customer_ids, s.status, s.attempts, s.cutoff_at, s.error_code, s.customers, s.skipped,
        s.current_total_minor, s.simulated_total_minor, s.created_at, s.started_at, s.finished_at
 FROM simulations s
+JOIN tenants t ON t.id = s.tenant_id
 JOIN plan_versions v ON v.id = s.candidate_plan_version_id AND v.tenant_id = s.tenant_id
 JOIN plans p ON p.id = v.plan_id
 WHERE s.tenant_id = $1
@@ -369,6 +373,7 @@ type ListSimulationsRow struct {
 	CandidatePlanVersionID uuid.UUID
 	PlanKey                string
 	Version                int32
+	Currency               string
 	CustomerIds            []string
 	Status                 string
 	Attempts               int32
@@ -404,6 +409,7 @@ func (q *Queries) ListSimulations(ctx context.Context, arg ListSimulationsParams
 			&i.CandidatePlanVersionID,
 			&i.PlanKey,
 			&i.Version,
+			&i.Currency,
 			&i.CustomerIds,
 			&i.Status,
 			&i.Attempts,

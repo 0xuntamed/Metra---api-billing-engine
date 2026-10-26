@@ -4,14 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 
 	"github.com/untamedbilal/metra/internal/ingest"
 	"github.com/untamedbilal/metra/internal/invoice/invoicedb"
+	"github.com/untamedbilal/metra/internal/money"
 	"github.com/untamedbilal/metra/internal/plan"
+	"github.com/untamedbilal/metra/internal/platform/validate"
+	"github.com/untamedbilal/metra/internal/rating"
 )
 
 // ErrNoSubscription means the customer has no subscription in the period,
@@ -91,4 +97,62 @@ func (s *Service) BilledFor(ctx context.Context, tenantID uuid.UUID, customerExt
 		}
 	}
 	return b, true, nil
+}
+
+// Preview is a plan version priced at chosen quantities (FR-UI-02).
+type Preview struct {
+	Currency   string
+	TotalMinor int64
+	Lines      []rating.Line
+}
+
+// maxUsage bounds a previewed quantity, as plan amounts are bounded.
+var maxUsage = decimal.New(1, 15)
+
+// Preview prices a version that need not exist over one whole calendar
+// month, at the given usage per meter; meters left out use 0. It is the
+// rating invoices use (FR-SIM-04), for the plan editor's live preview, and
+// it stores nothing.
+func (s *Service) Preview(ctx context.Context, tenantID uuid.UUID, in plan.VersionInput, usage map[string]decimal.Decimal) (Preview, error) {
+	cur, err := s.currency(ctx, tenantID)
+	if err != nil {
+		return Preview{}, err
+	}
+	v, err := s.plans.CheckVersion(ctx, tenantID, in)
+	if err != nil {
+		return Preview{}, err
+	}
+	u := map[string]decimal.Decimal{}
+	for _, c := range v.Components {
+		if c.MeterKey != "" {
+			u[c.MeterKey] = decimal.Zero
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(usage)) {
+		q, field := usage[key], "usage."+key
+		switch _, metered := u[key]; {
+		case !metered:
+			return Preview{}, validate.Errorf(field, "no component of the version uses meter %q", key)
+		case q.IsNegative():
+			return Preview{}, validate.Errorf(field, "must not be negative")
+		case !q.Equal(q.Round(12)):
+			return Preview{}, validate.Errorf(field, "at most 12 decimal places")
+		case q.GreaterThan(maxUsage):
+			return Preview{}, validate.Errorf(field, "at most %s", maxUsage)
+		}
+		u[key] = q
+	}
+	month := ingest.MonthOf(s.now())
+	from, to := month.Time(), month.Add(1).Time()
+	res, err := rating.Rate(rating.Input{
+		Currency: cur, Period: rating.Period{Start: from, End: to},
+		Parts: []rating.Part{{Start: from, End: to, Version: v, Usage: u}},
+	})
+	if errors.Is(err, money.ErrOverflow) {
+		return Preview{}, validate.Errorf("usage", "the amounts at these quantities are too large to bill")
+	}
+	if err != nil {
+		return Preview{}, err
+	}
+	return Preview{Currency: cur.Code, TotalMinor: res.TotalMinor, Lines: res.Lines}, nil
 }

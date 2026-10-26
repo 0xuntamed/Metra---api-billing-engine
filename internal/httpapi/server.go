@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 
 	"github.com/untamedbilal/metra/internal/auth"
 	"github.com/untamedbilal/metra/internal/customer"
@@ -21,6 +22,7 @@ import (
 	"github.com/untamedbilal/metra/internal/meter"
 	"github.com/untamedbilal/metra/internal/outbox"
 	"github.com/untamedbilal/metra/internal/plan"
+	"github.com/untamedbilal/metra/internal/simulate"
 )
 
 // Authenticator resolves an API key to its tenant.
@@ -39,6 +41,7 @@ type AuthService interface {
 type CustomerService interface {
 	Create(ctx context.Context, tenantID uuid.UUID, externalID, name string) (customer.Customer, error)
 	Get(ctx context.Context, tenantID uuid.UUID, externalID string) (customer.Customer, error)
+	List(ctx context.Context, tenantID uuid.UUID, cursor string, limit int) ([]customer.Customer, string, error)
 }
 
 type MeterService interface {
@@ -55,6 +58,7 @@ type EventService interface {
 type PlanService interface {
 	CreatePlan(ctx context.Context, tenantID uuid.UUID, key, name string) (plan.Plan, error)
 	GetPlan(ctx context.Context, tenantID uuid.UUID, key string) (plan.Plan, error)
+	ListPlans(ctx context.Context, tenantID uuid.UUID) ([]plan.Plan, error)
 	CreateVersion(ctx context.Context, tenantID uuid.UUID, planKey string, in plan.VersionInput) (plan.Version, error)
 	GetVersion(ctx context.Context, tenantID uuid.UUID, planKey string, n int) (plan.Version, error)
 	Publish(ctx context.Context, tenantID uuid.UUID, planKey string, n int) (plan.Version, error)
@@ -73,6 +77,14 @@ type InvoiceService interface {
 	Canonical(ctx context.Context, tenantID, id uuid.UUID) ([]byte, error)
 	PDF(ctx context.Context, tenantID, id uuid.UUID) ([]byte, error)
 	Explain(ctx context.Context, tenantID, invoiceID, lineID uuid.UUID, cursor string, limit int) (invoice.Explanation, error)
+	Preview(ctx context.Context, tenantID uuid.UUID, in plan.VersionInput, usage map[string]decimal.Decimal) (invoice.Preview, error)
+}
+
+type SimulationService interface {
+	Create(ctx context.Context, tenantID uuid.UUID, req simulate.Request) (simulate.Simulation, error)
+	Get(ctx context.Context, tenantID, id uuid.UUID) (simulate.Simulation, error)
+	List(ctx context.Context, tenantID uuid.UUID, cursor string, limit int) ([]simulate.Simulation, string, error)
+	Results(ctx context.Context, tenantID, id uuid.UUID, cursor string, limit int) ([]simulate.Result, string, error)
 }
 
 type WebhookService interface {
@@ -92,22 +104,23 @@ type Pinger interface {
 }
 
 type Deps struct {
-	Logger    *slog.Logger
-	Auth      AuthService
-	Customers CustomerService
-	Meters    MeterService
-	Events    EventService
-	Plans     PlanService
-	Invoices  InvoiceService
-	Webhooks  WebhookService
-	Limits    LimitService
-	DB        Pinger
+	Logger      *slog.Logger
+	Auth        AuthService
+	Customers   CustomerService
+	Meters      MeterService
+	Events      EventService
+	Plans       PlanService
+	Invoices    InvoiceService
+	Simulations SimulationService
+	Webhooks    WebhookService
+	Limits      LimitService
+	DB          Pinger
 }
 
 // NewHandler builds the full HTTP handler. /healthz and /readyz are public;
 // everything under /v1/ needs an API key.
 func NewHandler(d Deps) http.Handler {
-	h := &handlers{log: d.Logger, auth: d.Auth, customers: d.Customers, meters: d.Meters, events: d.Events, plans: d.Plans, invoices: d.Invoices, webhooks: d.Webhooks, limits: d.Limits, db: d.DB}
+	h := &handlers{log: d.Logger, auth: d.Auth, customers: d.Customers, meters: d.Meters, events: d.Events, plans: d.Plans, invoices: d.Invoices, simulations: d.Simulations, webhooks: d.Webhooks, limits: d.Limits, db: d.DB}
 
 	v1 := http.NewServeMux()
 	v1.Handle("/v1/api-keys", methods{
@@ -115,7 +128,10 @@ func NewHandler(d Deps) http.Handler {
 		http.MethodPost: h.createKey,
 	})
 	v1.Handle("/v1/api-keys/{id}/revoke", methods{http.MethodPost: h.revokeKey})
-	v1.Handle("/v1/customers", methods{http.MethodPost: h.createCustomer})
+	v1.Handle("/v1/customers", methods{
+		http.MethodGet:  h.listCustomers,
+		http.MethodPost: h.createCustomer,
+	})
 	v1.Handle("/v1/customers/{external_id}", methods{http.MethodGet: h.getCustomer})
 	v1.Handle("/v1/meters", methods{
 		http.MethodGet:  h.listMeters,
@@ -126,7 +142,16 @@ func NewHandler(d Deps) http.Handler {
 		http.MethodGet:  h.listEvents,
 		http.MethodPost: h.ingestEvents,
 	})
-	v1.Handle("/v1/plans", methods{http.MethodPost: h.createPlan})
+	v1.Handle("/v1/plans", methods{
+		http.MethodGet:  h.listPlans,
+		http.MethodPost: h.createPlan,
+	})
+	v1.Handle("/v1/price-preview", methods{http.MethodPost: h.pricePreview})
+	v1.Handle("/v1/simulations", methods{
+		http.MethodGet:  h.listSimulations,
+		http.MethodPost: h.createSimulation,
+	})
+	v1.Handle("/v1/simulations/{id}", methods{http.MethodGet: h.getSimulation})
 	v1.Handle("/v1/plans/{key}", methods{http.MethodGet: h.getPlan})
 	v1.Handle("/v1/plans/{key}/versions", methods{http.MethodPost: h.createVersion})
 	v1.Handle("/v1/plans/{key}/versions/{version}", methods{http.MethodGet: h.getVersion})
@@ -184,14 +209,15 @@ func notFound(w http.ResponseWriter, _ *http.Request) {
 }
 
 type handlers struct {
-	log       *slog.Logger
-	auth      AuthService
-	customers CustomerService
-	meters    MeterService
-	events    EventService
-	plans     PlanService
-	invoices  InvoiceService
-	webhooks  WebhookService
-	limits    LimitService
-	db        Pinger
+	log         *slog.Logger
+	auth        AuthService
+	customers   CustomerService
+	meters      MeterService
+	events      EventService
+	plans       PlanService
+	invoices    InvoiceService
+	simulations SimulationService
+	webhooks    WebhookService
+	limits      LimitService
+	db          Pinger
 }

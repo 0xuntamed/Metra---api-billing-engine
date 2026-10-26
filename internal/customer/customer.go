@@ -4,6 +4,7 @@ package customer
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"time"
@@ -76,4 +77,34 @@ func (s *Service) Get(ctx context.Context, tenantID uuid.UUID, externalID string
 		return Customer{}, fmt.Errorf("get customer: %w", err)
 	}
 	return Customer(row), nil
+}
+
+// List returns a page of the tenant's customers by external ID, and the
+// cursor of the next page ("" on the last).
+func (s *Service) List(ctx context.Context, tenantID uuid.UUID, cursor string, limit int) ([]Customer, string, error) {
+	if limit < 1 || limit > 1000 {
+		return nil, "", validate.Errorf("limit", "must be 1 to 1000")
+	}
+	after := ""
+	if cursor != "" {
+		b, err := base64.RawURLEncoding.DecodeString(cursor)
+		if err != nil || len(b) == 0 {
+			return nil, "", validate.Errorf("cursor", "is not a cursor from this list")
+		}
+		after = string(b)
+	}
+	rows, err := s.q.ListCustomers(ctx, customerdb.ListCustomersParams{TenantID: tenantID, After: after, Lim: int32(limit) + 1}) //nolint:gosec // bounded
+	if err != nil {
+		return nil, "", fmt.Errorf("list customers: %w", err)
+	}
+	next := ""
+	if len(rows) > limit {
+		rows = rows[:limit]
+		next = base64.RawURLEncoding.EncodeToString([]byte(rows[limit-1].ExternalID))
+	}
+	out := make([]Customer, len(rows))
+	for i, r := range rows {
+		out[i] = Customer(r)
+	}
+	return out, next, nil
 }

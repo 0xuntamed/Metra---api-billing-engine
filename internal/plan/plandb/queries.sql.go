@@ -528,6 +528,44 @@ func (q *Queries) ListPlanVersions(ctx context.Context, arg ListPlanVersionsPara
 	return items, nil
 }
 
+const listPlans = `-- name: ListPlans :many
+SELECT id, tenant_id, key, name, created_at FROM plans
+WHERE tenant_id = $1
+ORDER BY key
+LIMIT $2
+`
+
+type ListPlansParams struct {
+	TenantID uuid.UUID
+	Lim      int32
+}
+
+func (q *Queries) ListPlans(ctx context.Context, arg ListPlansParams) ([]Plan, error) {
+	rows, err := q.db.Query(ctx, listPlans, arg.TenantID, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Plan
+	for rows.Next() {
+		var i Plan
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.Key,
+			&i.Name,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPriceComponents = `-- name: ListPriceComponents :many
 SELECT pc.id, pc.position, pc.name, pc.model, pc.config, m.key AS meter_key
 FROM price_components pc

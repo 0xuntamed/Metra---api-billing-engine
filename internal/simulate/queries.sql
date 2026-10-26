@@ -23,20 +23,22 @@ INSERT INTO simulations (id, tenant_id, period_start, candidate_plan_version_id,
 VALUES (@id, @tenant_id, @period_start, @candidate_plan_version_id, sqlc.narg('customer_ids')::text[]);
 
 -- name: GetSimulation :one
-SELECT s.id, s.period_start, s.candidate_plan_version_id, p.key AS plan_key, v.version,
+SELECT s.id, s.period_start, s.candidate_plan_version_id, p.key AS plan_key, v.version, t.currency,
        s.customer_ids, s.status, s.attempts, s.cutoff_at, s.error_code, s.customers, s.skipped,
        s.current_total_minor, s.simulated_total_minor, s.created_at, s.started_at, s.finished_at
 FROM simulations s
+JOIN tenants t ON t.id = s.tenant_id
 JOIN plan_versions v ON v.id = s.candidate_plan_version_id AND v.tenant_id = s.tenant_id
 JOIN plans p ON p.id = v.plan_id
 WHERE s.tenant_id = @tenant_id AND s.id = @id;
 
 -- name: ListSimulations :many
 -- Newest first, by keyset (created_at, id).
-SELECT s.id, s.period_start, s.candidate_plan_version_id, p.key AS plan_key, v.version,
+SELECT s.id, s.period_start, s.candidate_plan_version_id, p.key AS plan_key, v.version, t.currency,
        s.customer_ids, s.status, s.attempts, s.cutoff_at, s.error_code, s.customers, s.skipped,
        s.current_total_minor, s.simulated_total_minor, s.created_at, s.started_at, s.finished_at
 FROM simulations s
+JOIN tenants t ON t.id = s.tenant_id
 JOIN plan_versions v ON v.id = s.candidate_plan_version_id AND v.tenant_id = s.tenant_id
 JOIN plans p ON p.id = v.plan_id
 WHERE s.tenant_id = @tenant_id

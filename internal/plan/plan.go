@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -138,6 +139,54 @@ func (s *Service) GetPlan(ctx context.Context, tenantID uuid.UUID, key string) (
 		p.Versions = append(p.Versions, full)
 	}
 	return p, nil
+}
+
+// maxPlans bounds the plans ListPlans returns.
+const maxPlans = 500
+
+// ListPlans returns the tenant's plans by key, each with all its versions,
+// at most 500.
+func (s *Service) ListPlans(ctx context.Context, tenantID uuid.UUID) ([]Plan, error) {
+	rows, err := s.q.ListPlans(ctx, plandb.ListPlansParams{TenantID: tenantID, Lim: maxPlans})
+	if err != nil {
+		return nil, fmt.Errorf("list plans: %w", err)
+	}
+	out := make([]Plan, 0, len(rows))
+	for _, row := range rows {
+		p, err := s.GetPlan(ctx, tenantID, row.Key)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// CheckVersion validates a version as CreateVersion would, without storing
+// it, and returns it in the form rating.Rate takes, with component IDs
+// "1", "2", and so on. Limits are not checked: they do not price.
+func (s *Service) CheckVersion(ctx context.Context, tenantID uuid.UUID, in VersionInput) (rating.PlanVersion, error) {
+	v := rating.PlanVersion{ID: "preview", Components: make([]rating.Component, len(in.Components)), MinimumCommit: in.MinimumCommit}
+	for i, c := range in.Components {
+		c.ID = strconv.Itoa(i + 1)
+		v.Components[i] = c
+	}
+	if err := v.Validate(); err != nil {
+		return rating.PlanVersion{}, err
+	}
+	for i, c := range v.Components {
+		if c.MeterKey == "" {
+			continue
+		}
+		_, err := s.q.GetMeterID(ctx, plandb.GetMeterIDParams{TenantID: tenantID, Key: c.MeterKey})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return rating.PlanVersion{}, validate.Errorf(fmt.Sprintf("components[%d].meter", i), "unknown meter %q", c.MeterKey)
+		}
+		if err != nil {
+			return rating.PlanVersion{}, fmt.Errorf("find meter: %w", err)
+		}
+	}
+	return v, nil
 }
 
 // CreateVersion adds the next version of a plan as a draft, with all its
