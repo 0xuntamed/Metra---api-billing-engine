@@ -13,6 +13,7 @@ import (
 	"github.com/untamedbilal/metra/internal/ingest"
 	"github.com/untamedbilal/metra/internal/meter"
 	"github.com/untamedbilal/metra/internal/money"
+	"github.com/untamedbilal/metra/internal/plan"
 	"github.com/untamedbilal/metra/internal/rating"
 )
 
@@ -33,68 +34,15 @@ func (s *Service) compute(ctx context.Context, tenantID uuid.UUID, cust customer
 	if err != nil {
 		return computed{}, err
 	}
-
-	type usageKey struct {
-		start time.Time
-		meter string
+	docParts := make([]DocPart, len(parts))
+	for i, p := range parts {
+		docParts[i] = DocPart{Start: p.Start, End: p.End, PlanVersionID: p.Version.ID}
 	}
-	var (
-		in       = rating.Input{Currency: cur, Period: rating.Period{Start: from, End: to}}
-		docParts = make([]DocPart, 0, len(parts))
-		meters   = map[string]meter.Meter{}
-		lineages = map[usageKey]*Lineage{}
-	)
-	for _, p := range parts {
-		usage := map[string]decimal.Decimal{}
-		for _, c := range p.Version.Components {
-			if c.MeterKey == "" {
-				continue
-			}
-			if _, done := usage[c.MeterKey]; done {
-				continue
-			}
-			m, ok := meters[c.MeterKey]
-			if !ok {
-				if m, err = s.meters.Get(ctx, tenantID, c.MeterKey); err != nil {
-					return computed{}, fmt.Errorf("meter %s: %w", c.MeterKey, err)
-				}
-				meters[c.MeterKey] = m
-			}
-			// Each part is its own usage window (FR-PLN-08).
-			w := meter.Window{CustomerExternalID: cust.ExternalID, From: p.Start, To: p.End, Cutoff: &cutoff}
-			u, err := s.meters.Aggregate(ctx, tenantID, m, w)
-			if err != nil {
-				return computed{}, err
-			}
-			usage[c.MeterKey] = u.Value
-			lineages[usageKey{p.Start, m.Key}] = &Lineage{
-				CustomerID: cust.ExternalID,
-				Meter: LineageMeter{
-					ID: m.ID, Key: m.Key, EventType: m.EventType, Aggregation: string(m.Aggregation),
-					ValueProperty: m.ValueProperty, Filters: m.Filters,
-				},
-				From: p.Start, To: p.End, CutoffAt: cutoff,
-			}
-		}
-		in.Parts = append(in.Parts, rating.Part{Start: p.Start, End: p.End, Version: p.Version.Rating(), Usage: usage})
-		docParts = append(docParts, DocPart{Start: p.Start, End: p.End, PlanVersionID: p.Version.ID})
-	}
-
-	res, err := rating.Rate(in)
+	priced, err := s.rate(ctx, tenantID, cust, cur, period, cutoff, parts, nil)
 	if err != nil {
 		return computed{}, err
 	}
-	lines := make([]Line, len(res.Lines))
-	for i, rl := range res.Lines {
-		l, err := fromRating(rl)
-		if err != nil {
-			return computed{}, err
-		}
-		if l.Kind == string(rating.LineUsage) {
-			l.Lineage = lineages[usageKey{rl.PartStart, rl.MeterKey}]
-		}
-		lines[i] = l
-	}
+	lines, total := priced[0].lines, priced[0].total
 
 	// Late events for earlier, finalized periods are billed here as
 	// adjustments (FR-INV-10).
@@ -102,7 +50,6 @@ func (s *Service) compute(ctx context.Context, tenantID uuid.UUID, cust customer
 	if err != nil {
 		return computed{}, err
 	}
-	total := res.TotalMinor
 	for _, a := range adjustments {
 		if total, err = addMinor(total, a.AmountMinor); err != nil {
 			return computed{}, err
@@ -122,6 +69,106 @@ func (s *Service) compute(ctx context.Context, tenantID uuid.UUID, cust customer
 		return computed{}, err
 	}
 	return computed{lines: lines, total: total, canonical: body, hash: hash}, nil
+}
+
+// rated is a period's own charges under one choice of plan versions: the
+// usage and rating half of an invoice, without adjustments for earlier
+// periods.
+type rated struct {
+	lines []Line // rating order, lineage set on usage lines
+	total int64
+}
+
+// rate prices the customer's period parts at cutoff once per alternative,
+// from one read of the raw events (FR-AGG-04). A nil alternative prices each
+// part with its subscribed version. A version prices every part instead,
+// keeping the parts' bounds, so flat fees prorate the same (ADR-0011).
+// Invoices and the simulator both price through here: there is one rating
+// implementation (FR-SIM-04).
+func (s *Service) rate(ctx context.Context, tenantID uuid.UUID, cust customer.Customer, cur money.Currency, period ingest.Month, cutoff time.Time, parts []plan.Part, alts ...*plan.Version) ([]rated, error) {
+	type usageKey struct {
+		start time.Time
+		meter string
+	}
+	var (
+		usage    = map[usageKey]decimal.Decimal{}
+		lineages = map[usageKey]*Lineage{}
+		meters   = map[string]meter.Meter{}
+	)
+	// read aggregates one meter over one part, once per call.
+	read := func(p plan.Part, key string) (decimal.Decimal, error) {
+		k := usageKey{p.Start, key}
+		if u, ok := usage[k]; ok {
+			return u, nil
+		}
+		m, ok := meters[key]
+		if !ok {
+			var err error
+			if m, err = s.meters.Get(ctx, tenantID, key); err != nil {
+				return decimal.Decimal{}, fmt.Errorf("meter %s: %w", key, err)
+			}
+			meters[key] = m
+		}
+		// Each part is its own usage window (FR-PLN-08).
+		u, err := s.meters.Aggregate(ctx, tenantID, m, meter.Window{CustomerExternalID: cust.ExternalID, From: p.Start, To: p.End, Cutoff: &cutoff})
+		if err != nil {
+			return decimal.Decimal{}, err
+		}
+		usage[k] = u.Value
+		lineages[k] = &Lineage{
+			CustomerID: cust.ExternalID,
+			Meter: LineageMeter{
+				ID: m.ID, Key: m.Key, EventType: m.EventType, Aggregation: string(m.Aggregation),
+				ValueProperty: m.ValueProperty, Filters: m.Filters,
+			},
+			From: p.Start, To: p.End, CutoffAt: cutoff,
+		}
+		return u.Value, nil
+	}
+
+	from, to := period.Time(), period.Add(1).Time()
+	out := make([]rated, len(alts))
+	for i, alt := range alts {
+		in := rating.Input{Currency: cur, Period: rating.Period{Start: from, End: to}}
+		for _, p := range parts {
+			version := p.Version
+			if alt != nil {
+				version = *alt
+			}
+			u := map[string]decimal.Decimal{}
+			for _, c := range version.Components {
+				if c.MeterKey == "" {
+					continue
+				}
+				if _, done := u[c.MeterKey]; done {
+					continue
+				}
+				v, err := read(p, c.MeterKey)
+				if err != nil {
+					return nil, err
+				}
+				u[c.MeterKey] = v
+			}
+			in.Parts = append(in.Parts, rating.Part{Start: p.Start, End: p.End, Version: version.Rating(), Usage: u})
+		}
+		res, err := rating.Rate(in)
+		if err != nil {
+			return nil, err
+		}
+		lines := make([]Line, len(res.Lines))
+		for j, rl := range res.Lines {
+			l, err := fromRating(rl)
+			if err != nil {
+				return nil, err
+			}
+			if l.Kind == string(rating.LineUsage) {
+				l.Lineage = lineages[usageKey{rl.PartStart, rl.MeterKey}]
+			}
+			lines[j] = l
+		}
+		out[i] = rated{lines: lines, total: res.TotalMinor}
+	}
+	return out, nil
 }
 
 func fromRating(rl rating.Line) (Line, error) {
