@@ -116,3 +116,11 @@ sql:
         package: limitdb
         out: internal/limit/limitdb
         sql_package: pgx/v5
+  - engine: postgresql
+    schema: migrations
+    queries: internal/simulate/queries.sql
+    gen:
+      go:
+        package: simulatedb
+        out: internal/simulate/simulatedb
+        sql_package: pgx/v5

@@ -1,7 +1,7 @@
 // Command metra is the single metra binary. Subcommands select the role.
 //
 //	metra serve                                   run the HTTP API and partition maintenance
-//	metra worker                                  run the aggregator and the webhook dispatcher
+//	metra worker                                  run the aggregator, webhook dispatcher and simulator
 //	metra migrate                                 apply pending migrations, create partitions
 //	metra partitions create -from 2025-01 -to 2025-06   create event partitions for a backfill
 //	metra tenant create -name N -currency USD     create a tenant and its first key
@@ -39,13 +39,14 @@ import (
 	"github.com/untamedbilal/metra/internal/platform/config"
 	"github.com/untamedbilal/metra/internal/platform/db"
 	"github.com/untamedbilal/metra/internal/platform/logging"
+	"github.com/untamedbilal/metra/internal/simulate"
 )
 
 const usage = `usage: metra <command> [flags]
 
 commands:
   serve              run the HTTP API and partition maintenance
-  worker             run the aggregator and the webhook dispatcher
+  worker             run the aggregator, the webhook dispatcher and the simulator
   migrate            apply pending database migrations and create partitions
   partitions create  create monthly event partitions (-from YYYY-MM -to YYYY-MM)
   tenant create      create a tenant and print its first API key
@@ -162,8 +163,9 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 }
 
 // worker runs the aggregator (FR-AGG-02), which also raises threshold alerts
-// (FR-WHK-02), and the webhook dispatcher (FR-WHK-03). Any number of workers
-// may run: both claim their work with SKIP LOCKED.
+// (FR-WHK-02), the webhook dispatcher (FR-WHK-03), and the simulation runner
+// (FR-SIM-01). Any number of workers may run: all claim their work with SKIP
+// LOCKED.
 func worker(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	pool, err := db.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -176,6 +178,10 @@ func worker(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Client: outbox.SafeClient(cfg.WebhookAllowInsecure, outbox.DefaultTimeout),
 		Logger: log,
 	})
+	invoices := invoice.NewService(pool, invoice.Options{
+		SettleDelay: cfg.SettleDelay, FinalizeGrace: cfg.FinalizeGrace, Logger: log,
+	})
+	sims := simulate.NewService(pool, invoices, simulate.Options{SettleDelay: cfg.SettleDelay, Logger: log})
 	if cfg.WebhookAllowInsecure {
 		log.Warn("webhooks may go to plain http and private addresses: local development only")
 	}
@@ -184,6 +190,7 @@ func worker(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { agg.Run(ctx, workerInterval) })
 	wg.Go(func() { dispatcher.Run(ctx, workerInterval) })
+	wg.Go(func() { sims.Run(ctx, workerInterval) })
 	wg.Wait()
 	log.Info("worker stopped")
 	return nil

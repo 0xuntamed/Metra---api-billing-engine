@@ -70,6 +70,16 @@ type EventsDefault struct {
 	PayloadHash        []byte
 }
 
+type IngestStat struct {
+	TenantID  uuid.UUID
+	Minute    time.Time
+	Accepted  int64
+	Duplicate int64
+	Conflict  int64
+	Invalid   int64
+	Late      int64
+}
+
 type Invoice struct {
 	ID          uuid.UUID
 	TenantID    uuid.UUID
@@ -200,6 +210,50 @@ type PriceComponent struct {
 	MeterID       *uuid.UUID
 	Model         string
 	Config        []byte
+}
+
+type ReconciliationCheck struct {
+	ID                 uuid.UUID
+	TenantID           uuid.UUID
+	InvoiceID          uuid.UUID
+	CustomerExternalID string
+	PeriodStart        time.Time
+	CutoffAt           time.Time
+	Outcome            string
+	Detail             *string
+	CheckedAt          time.Time
+}
+
+type Simulation struct {
+	ID                     uuid.UUID
+	TenantID               uuid.UUID
+	PeriodStart            time.Time
+	CandidatePlanVersionID uuid.UUID
+	CustomerIds            []string
+	Status                 string
+	Attempts               int32
+	LeaseUntil             *time.Time
+	CutoffAt               *time.Time
+	ErrorCode              *string
+	Customers              *int32
+	Skipped                *int32
+	CurrentTotalMinor      *int64
+	SimulatedTotalMinor    *int64
+	CreatedAt              time.Time
+	StartedAt              *time.Time
+	FinishedAt             *time.Time
+}
+
+type SimulationResult struct {
+	TenantID            uuid.UUID
+	SimulationID        uuid.UUID
+	CustomerExternalID  string
+	Basis               string
+	InvoiceID           *uuid.UUID
+	CutoffAt            time.Time
+	CurrentTotalMinor   int64
+	SimulatedTotalMinor int64
+	DiffMinor           int64
 }
 
 type Subscription struct {
