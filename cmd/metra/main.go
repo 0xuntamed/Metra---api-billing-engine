@@ -29,6 +29,7 @@ import (
 	"github.com/untamedbilal/metra/internal/aggregate"
 	"github.com/untamedbilal/metra/internal/auth"
 	"github.com/untamedbilal/metra/internal/customer"
+	"github.com/untamedbilal/metra/internal/health"
 	"github.com/untamedbilal/metra/internal/httpapi"
 	"github.com/untamedbilal/metra/internal/ingest"
 	"github.com/untamedbilal/metra/internal/invoice"
@@ -57,6 +58,10 @@ commands:
 // partitionCheckInterval is how often serve re-runs partition maintenance
 // (FR-ING-11).
 const partitionCheckInterval = 24 * time.Hour
+
+// statsFlushInterval is how often serve adds its ingest counts to
+// ingest_stats (ADR-0012).
+const statsFlushInterval = 5 * time.Second
 
 // workerInterval is how often an idle worker looks for new events and due
 // webhook deliveries.
@@ -126,6 +131,10 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	invoices := invoice.NewService(pool, invoice.Options{
 		SettleDelay: cfg.SettleDelay, FinalizeGrace: cfg.FinalizeGrace, Logger: log,
 	})
+	// Ingest outcomes for the health view, flushed off the request path
+	// (FR-UI-06, ADR-0012).
+	stats := ingest.NewStats(pool)
+	go stats.Run(ctx, log, statsFlushInterval)
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: httpapi.NewHandler(httpapi.Deps{
@@ -133,13 +142,14 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			Auth:      auth.NewService(pool),
 			Customers: customer.NewService(pool),
 			Meters:    meter.NewService(pool),
-			Events:    ingest.NewService(pool, ingest.Options{MaxFuture: cfg.IngestMaxFuture}),
+			Events:    ingest.NewService(pool, ingest.Options{MaxFuture: cfg.IngestMaxFuture, Stats: stats}),
 			Plans:     plan.NewService(pool),
 			Invoices:  invoices,
 			// The API queues and reads simulations; workers run them.
 			Simulations: simulate.NewService(pool, invoices, simulate.Options{SettleDelay: cfg.SettleDelay, Logger: log}),
 			Webhooks:    outbox.NewEndpoints(pool, cfg.WebhookAllowInsecure),
 			Limits:      limit.NewService(pool),
+			Health:      health.NewService(pool),
 			DB:          pool,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -162,7 +172,12 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	log.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
-	return srv.Shutdown(shutdownCtx)
+	err = srv.Shutdown(shutdownCtx)
+	// The last requests' counts.
+	if ferr := stats.Flush(shutdownCtx); ferr != nil {
+		log.Warn("ingest stats not flushed at shutdown", slog.String("error", ferr.Error()))
+	}
+	return err
 }
 
 // worker runs the aggregator (FR-AGG-02), which also raises threshold alerts

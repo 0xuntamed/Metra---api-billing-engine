@@ -241,9 +241,28 @@ func TestFinalizeWithStoppedAggregator(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, invoice.StatusDraft, got.Status)
 
+	assert.Empty(t, e.checks(t), "lag is not a reconciliation outcome")
+
 	e.rollUp(t)
 	_, err = e.invoices.Finalize(ctx, e.tenant, draft.ID, "")
 	require.NoError(t, err, "once the aggregator catches up, finalize goes through")
+	assert.Equal(t, []string{"ok"}, e.checks(t), "FR-UI-06: the passed check is recorded")
+}
+
+// checks lists the tenant's recorded reconciliation outcomes, oldest first.
+func (e *env) checks(t *testing.T) []string {
+	t.Helper()
+	rows, err := e.pool.Query(ctx, `SELECT outcome || coalesce(': ' || detail, '') FROM reconciliation_checks WHERE tenant_id = $1 ORDER BY checked_at, id`, e.tenant)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		require.NoError(t, rows.Scan(&s))
+		out = append(out, s)
+	}
+	require.NoError(t, rows.Err())
+	return out
 }
 
 // Phase 4 acceptance (INV-3b): a corrupted rollup makes finalize fail with
@@ -263,6 +282,9 @@ func TestFinalizeWithCorruptRollup(t *testing.T) {
 	got, err := e.invoices.Get(ctx, e.tenant, draft.ID)
 	require.NoError(t, err)
 	assert.Equal(t, invoice.StatusDraft, got.Status, "nothing was finalized")
+	checks := e.checks(t)
+	require.Len(t, checks, 1, "FR-UI-06: the refused finalize is still recorded")
+	assert.Contains(t, checks[0], "mismatch: ")
 }
 
 // FR-WHK-02: finalize and void write their webhook in the same transaction;

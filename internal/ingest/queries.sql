@@ -72,3 +72,16 @@ ON CONFLICT (tenant_id, customer_external_id, period_start)
 DO UPDATE SET late_events = late_periods.late_events + EXCLUDED.late_events,
               last_seen = greatest(late_periods.last_seen, EXCLUDED.last_seen),
               max_xid = greatest(late_periods.max_xid, EXCLUDED.max_xid);
+
+-- name: AddIngestStats :exec
+-- ADR-0012: adds one process's counts since its last flush. Additive, so
+-- any number of API processes can flush into the same rows.
+INSERT INTO ingest_stats (tenant_id, minute, accepted, duplicate, conflict, invalid, late)
+SELECT unnest(@tenant_ids::uuid[]), unnest(@minutes::timestamptz[]), unnest(@accepted::bigint[]),
+       unnest(@duplicate::bigint[]), unnest(@conflict::bigint[]), unnest(@invalid::bigint[]), unnest(@late::bigint[])
+ON CONFLICT (tenant_id, minute)
+DO UPDATE SET accepted  = ingest_stats.accepted + EXCLUDED.accepted,
+              duplicate = ingest_stats.duplicate + EXCLUDED.duplicate,
+              conflict  = ingest_stats.conflict + EXCLUDED.conflict,
+              invalid   = ingest_stats.invalid + EXCLUDED.invalid,
+              late      = ingest_stats.late + EXCLUDED.late;

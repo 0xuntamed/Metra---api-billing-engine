@@ -282,6 +282,38 @@ func (q *Queries) InsertLine(ctx context.Context, arg InsertLineParams) error {
 	return err
 }
 
+const insertReconciliationCheck = `-- name: InsertReconciliationCheck :exec
+INSERT INTO reconciliation_checks (id, tenant_id, invoice_id, customer_external_id, period_start, cutoff_at, outcome, detail)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+`
+
+type InsertReconciliationCheckParams struct {
+	ID                 uuid.UUID
+	TenantID           uuid.UUID
+	InvoiceID          uuid.UUID
+	CustomerExternalID string
+	PeriodStart        time.Time
+	CutoffAt           time.Time
+	Outcome            string
+	Detail             *string
+}
+
+// The outcome of an INV-3 check at finalize, for the health view
+// (FR-UI-06). Written outside the finalize transaction.
+func (q *Queries) InsertReconciliationCheck(ctx context.Context, arg InsertReconciliationCheckParams) error {
+	_, err := q.db.Exec(ctx, insertReconciliationCheck,
+		arg.ID,
+		arg.TenantID,
+		arg.InvoiceID,
+		arg.CustomerExternalID,
+		arg.PeriodStart,
+		arg.CutoffAt,
+		arg.Outcome,
+		arg.Detail,
+	)
+	return err
+}
+
 const insertVoid = `-- name: InsertVoid :execrows
 INSERT INTO invoice_voids (invoice_id, tenant_id, voided_at, reason, content_hash)
 VALUES ($1, $2, $3, $4, $5)

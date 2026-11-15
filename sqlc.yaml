@@ -124,3 +124,11 @@ sql:
         package: simulatedb
         out: internal/simulate/simulatedb
         sql_package: pgx/v5
+  - engine: postgresql
+    schema: migrations
+    queries: internal/health/queries.sql
+    gen:
+      go:
+        package: healthdb
+        out: internal/health/healthdb
+        sql_package: pgx/v5

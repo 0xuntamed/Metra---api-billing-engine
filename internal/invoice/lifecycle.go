@@ -331,13 +331,35 @@ func (s *Service) reconcile(ctx context.Context, tenantID uuid.UUID, inv Invoice
 		})
 	}
 	err := s.checker.Check(ctx, tenantID, inv.CustomerExternalID, meters, inv.PeriodStart, inv.PeriodEnd, cutoff)
-	if errors.Is(err, aggregate.ErrMismatch) {
+	switch {
+	case err == nil:
+		s.recordCheck(ctx, tenantID, inv, cutoff, "ok", nil)
+	case errors.Is(err, aggregate.ErrMismatch):
 		s.log.ErrorContext(ctx, "rollups do not match raw events; finalize refused",
 			slog.String("alert", "reconciliation_failed"),
 			slog.String("invoice_id", inv.ID.String()), slog.String("error", err.Error()))
+		detail := err.Error()
+		s.recordCheck(ctx, tenantID, inv, cutoff, "mismatch", &detail)
 		return fmt.Errorf("%w: %v", ErrReconciliation, err) //nolint:errorlint // one sentinel to callers
 	}
 	return err
+}
+
+// recordCheck stores an INV-3 outcome for the health view (FR-UI-06). It is
+// its own statement, so a refused finalize is recorded too. Failing to
+// record is logged and never fails the finalize.
+func (s *Service) recordCheck(ctx context.Context, tenantID uuid.UUID, inv Invoice, cutoff time.Time, outcome string, detail *string) {
+	id, err := uuid.NewV7()
+	if err == nil {
+		err = s.q.InsertReconciliationCheck(ctx, invoicedb.InsertReconciliationCheckParams{
+			ID: id, TenantID: tenantID, InvoiceID: inv.ID, CustomerExternalID: inv.CustomerExternalID,
+			PeriodStart: inv.PeriodStart, CutoffAt: cutoff, Outcome: outcome, Detail: detail,
+		})
+	}
+	if err != nil {
+		s.log.WarnContext(ctx, "reconciliation check not recorded",
+			slog.String("invoice_id", inv.ID.String()), slog.String("error", err.Error()))
+	}
 }
 
 // webhookInvoice is the data of invoice.finalized and invoice.voided

@@ -16,6 +16,7 @@ import (
 
 	"github.com/untamedbilal/metra/internal/auth"
 	"github.com/untamedbilal/metra/internal/customer"
+	"github.com/untamedbilal/metra/internal/health"
 	"github.com/untamedbilal/metra/internal/ingest"
 	"github.com/untamedbilal/metra/internal/invoice"
 	"github.com/untamedbilal/metra/internal/limit"
@@ -98,6 +99,11 @@ type LimitService interface {
 	Usage(ctx context.Context, tenantID uuid.UUID, customerExternalID, meterKey string, from, to time.Time, granularity string) ([]limit.Point, error)
 }
 
+type HealthService interface {
+	Ingest(ctx context.Context, tenantID uuid.UUID, from, to time.Time, granularity string) ([]health.Bucket, error)
+	Pipeline(ctx context.Context, tenantID uuid.UUID) (health.Pipeline, error)
+}
+
 // Pinger checks a dependency is reachable, for /readyz.
 type Pinger interface {
 	Ping(ctx context.Context) error
@@ -114,13 +120,14 @@ type Deps struct {
 	Simulations SimulationService
 	Webhooks    WebhookService
 	Limits      LimitService
+	Health      HealthService
 	DB          Pinger
 }
 
 // NewHandler builds the full HTTP handler. /healthz and /readyz are public;
 // everything under /v1/ needs an API key.
 func NewHandler(d Deps) http.Handler {
-	h := &handlers{log: d.Logger, auth: d.Auth, customers: d.Customers, meters: d.Meters, events: d.Events, plans: d.Plans, invoices: d.Invoices, simulations: d.Simulations, webhooks: d.Webhooks, limits: d.Limits, db: d.DB}
+	h := &handlers{log: d.Logger, auth: d.Auth, customers: d.Customers, meters: d.Meters, events: d.Events, plans: d.Plans, invoices: d.Invoices, simulations: d.Simulations, webhooks: d.Webhooks, limits: d.Limits, health: d.Health, db: d.DB}
 
 	v1 := http.NewServeMux()
 	v1.Handle("/v1/api-keys", methods{
@@ -152,6 +159,8 @@ func NewHandler(d Deps) http.Handler {
 		http.MethodPost: h.createSimulation,
 	})
 	v1.Handle("/v1/simulations/{id}", methods{http.MethodGet: h.getSimulation})
+	v1.Handle("/v1/stats/ingest", methods{http.MethodGet: h.ingestStats})
+	v1.Handle("/v1/stats/pipeline", methods{http.MethodGet: h.pipelineStats})
 	v1.Handle("/v1/plans/{key}", methods{http.MethodGet: h.getPlan})
 	v1.Handle("/v1/plans/{key}/versions", methods{http.MethodPost: h.createVersion})
 	v1.Handle("/v1/plans/{key}/versions/{version}", methods{http.MethodGet: h.getVersion})
@@ -219,5 +228,6 @@ type handlers struct {
 	simulations SimulationService
 	webhooks    WebhookService
 	limits      LimitService
+	health      HealthService
 	db          Pinger
 }

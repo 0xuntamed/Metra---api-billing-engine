@@ -137,3 +137,9 @@ SELECT EXISTS (
       AND i.status = 'finalized'
       AND NOT EXISTS (SELECT 1 FROM invoice_voids v WHERE v.invoice_id = i.id)
 ) AS adjusted;
+
+-- name: InsertReconciliationCheck :exec
+-- The outcome of an INV-3 check at finalize, for the health view
+-- (FR-UI-06). Written outside the finalize transaction.
+INSERT INTO reconciliation_checks (id, tenant_id, invoice_id, customer_external_id, period_start, cutoff_at, outcome, detail)
+VALUES (@id, @tenant_id, @invoice_id, @customer_external_id, @period_start, @cutoff_at, @outcome, sqlc.narg('detail'));

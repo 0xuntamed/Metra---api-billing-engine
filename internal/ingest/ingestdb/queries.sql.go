@@ -12,6 +12,43 @@ import (
 	"github.com/google/uuid"
 )
 
+const addIngestStats = `-- name: AddIngestStats :exec
+INSERT INTO ingest_stats (tenant_id, minute, accepted, duplicate, conflict, invalid, late)
+SELECT unnest($1::uuid[]), unnest($2::timestamptz[]), unnest($3::bigint[]),
+       unnest($4::bigint[]), unnest($5::bigint[]), unnest($6::bigint[]), unnest($7::bigint[])
+ON CONFLICT (tenant_id, minute)
+DO UPDATE SET accepted  = ingest_stats.accepted + EXCLUDED.accepted,
+              duplicate = ingest_stats.duplicate + EXCLUDED.duplicate,
+              conflict  = ingest_stats.conflict + EXCLUDED.conflict,
+              invalid   = ingest_stats.invalid + EXCLUDED.invalid,
+              late      = ingest_stats.late + EXCLUDED.late
+`
+
+type AddIngestStatsParams struct {
+	TenantIds []uuid.UUID
+	Minutes   []time.Time
+	Accepted  []int64
+	Duplicate []int64
+	Conflict  []int64
+	Invalid   []int64
+	Late      []int64
+}
+
+// ADR-0012: adds one process's counts since its last flush. Additive, so
+// any number of API processes can flush into the same rows.
+func (q *Queries) AddIngestStats(ctx context.Context, arg AddIngestStatsParams) error {
+	_, err := q.db.Exec(ctx, addIngestStats,
+		arg.TenantIds,
+		arg.Minutes,
+		arg.Accepted,
+		arg.Duplicate,
+		arg.Conflict,
+		arg.Invalid,
+		arg.Late,
+	)
+	return err
+}
+
 const getEventKeyHashes = `-- name: GetEventKeyHashes :many
 SELECT event_id, payload_hash
 FROM event_keys

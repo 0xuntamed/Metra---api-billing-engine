@@ -19,6 +19,7 @@ import (
 	"github.com/untamedbilal/metra/internal/aggregate"
 	"github.com/untamedbilal/metra/internal/auth"
 	"github.com/untamedbilal/metra/internal/customer"
+	"github.com/untamedbilal/metra/internal/health"
 	"github.com/untamedbilal/metra/internal/ingest"
 	"github.com/untamedbilal/metra/internal/invoice"
 	"github.com/untamedbilal/metra/internal/limit"
@@ -53,11 +54,12 @@ func (b *syncBuffer) String() string {
 }
 
 type api struct {
-	srv  *httptest.Server
-	svc  *auth.Service
-	logs *syncBuffer
-	agg  *aggregate.Worker
-	sims *simulate.Service
+	srv   *httptest.Server
+	svc   *auth.Service
+	logs  *syncBuffer
+	agg   *aggregate.Worker
+	sims  *simulate.Service
+	stats *ingest.Stats
 }
 
 func newAPI(t *testing.T) *api {
@@ -70,21 +72,23 @@ func newAPI(t *testing.T) *api {
 	// Tests bill events right after sending them: no settle delay.
 	invoices := invoice.NewService(pool, invoice.Options{SettleDelay: time.Microsecond})
 	sims := simulate.NewService(pool, invoices, simulate.Options{SettleDelay: time.Microsecond})
+	stats := ingest.NewStats(pool)
 	srv := httptest.NewServer(NewHandler(Deps{
 		Logger:      logging.New(logs, slog.LevelDebug),
 		Auth:        svc,
 		Customers:   customer.NewService(pool),
 		Meters:      meter.NewService(pool),
-		Events:      ingest.NewService(pool, ingest.Options{}),
+		Events:      ingest.NewService(pool, ingest.Options{Stats: stats}),
 		Plans:       plan.NewService(pool),
 		Invoices:    invoices,
 		Simulations: sims,
 		Webhooks:    outbox.NewEndpoints(pool, false),
 		Limits:      limit.NewService(pool),
+		Health:      health.NewService(pool),
 		DB:          pool,
 	}))
 	t.Cleanup(srv.Close)
-	return &api{srv: srv, svc: svc, logs: logs, agg: aggregate.NewWorker(pool, aggregate.Options{OnBatch: limit.Thresholds()}), sims: sims}
+	return &api{srv: srv, svc: svc, logs: logs, agg: aggregate.NewWorker(pool, aggregate.Options{OnBatch: limit.Thresholds()}), sims: sims, stats: stats}
 }
 
 func (a *api) call(t *testing.T, method, path, key, body string) (int, map[string]any) {

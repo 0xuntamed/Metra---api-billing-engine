@@ -64,6 +64,8 @@ type Options struct {
 	MaxFuture time.Duration
 	// Now overrides time.Now, for tests.
 	Now func() time.Time
+	// Stats, when set, counts each batch's outcomes (FR-UI-06).
+	Stats *Stats
 }
 
 type Service struct {
@@ -71,10 +73,11 @@ type Service struct {
 	q         *ingestdb.Queries
 	maxFuture time.Duration
 	now       func() time.Time
+	stats     *Stats
 }
 
 func NewService(pool *pgxpool.Pool, opts Options) *Service {
-	s := &Service{pool: pool, q: ingestdb.New(pool), maxFuture: DefaultMaxFuture, now: time.Now}
+	s := &Service{pool: pool, q: ingestdb.New(pool), maxFuture: DefaultMaxFuture, now: time.Now, stats: opts.Stats}
 	if opts.MaxFuture > 0 {
 		s.maxFuture = opts.MaxFuture
 	}
@@ -120,6 +123,7 @@ func (s *Service) Ingest(ctx context.Context, tenantID uuid.UUID, raw []json.Raw
 		}
 	}
 	if len(firstOf) == 0 {
+		s.count(tenantID, now, results, events)
 		return results, nil
 	}
 
@@ -145,7 +149,24 @@ func (s *Service) Ingest(ctx context.Context, tenantID uuid.UUID, raw []json.Raw
 			results[i].Status = StatusConflict
 		}
 	}
+	s.count(tenantID, now, results, events)
 	return results, nil
+}
+
+// count records a committed batch's outcomes, if stats are kept. An
+// accepted event is late when its month had ended at ingest (TL-5).
+func (s *Service) count(tenantID uuid.UUID, now time.Time, results []Result, events []event) {
+	if s.stats == nil {
+		return
+	}
+	month := MonthOf(now).Time()
+	late := 0
+	for i, r := range results {
+		if r.Status == StatusAccepted && events[i].occurredAt.Before(month) {
+			late++
+		}
+	}
+	s.stats.record(tenantID, now, results, late)
 }
 
 // store claims dedup keys for the first copy of each event_id and appends
