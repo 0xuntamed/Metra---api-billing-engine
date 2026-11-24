@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { Nav } from "@/components/nav";
 import { signedIn } from "@/lib/server-session";
 
 export const dynamic = "force-dynamic";
@@ -15,7 +16,7 @@ export default async function DashboardLayout({ children }: LayoutProps<"/">) {
           <Link href="/" className="font-semibold">
             Metra
           </Link>
-          <nav className="flex flex-1 gap-4 text-sm text-zinc-600 dark:text-zinc-400" />
+          <Nav />
           <form method="post" action="/api/session/logout">
             <button type="submit" className="text-sm text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100">
               Sign out

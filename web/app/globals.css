@@ -5,8 +5,38 @@
   --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Menlo, monospace;
 }
 
+/* Chart roles. Series hues follow the validated reference palette's fixed
+   order; dark mode uses its own steps, not an inversion. */
 :root {
   color-scheme: light dark;
+  --chart-surface: #ffffff;
+  --chart-grid: #e7e5e0;
+  --chart-axis: #8a8984;
+  --ink-1: #0b0b0b;
+  --ink-2: #52514e;
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --diverging-up: #2a78d6;
+  --diverging-down: #e34948;
+  --status-good: #0ca30c;
+  --status-critical: #d03b3b;
+  --status-warning: #fab219;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --chart-surface: #18181b;
+    --chart-grid: #2e2e2b;
+    --chart-axis: #8f8e88;
+    --ink-1: #f0efec;
+    --ink-2: #c3c2b7;
+    --series-1: #3987e5;
+    --series-2: #d95926;
+    --series-3: #199e70;
+    --diverging-up: #3987e5;
+    --diverging-down: #e66767;
+  }
 }
 
 body {
