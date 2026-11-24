@@ -1,8 +1,9 @@
 # Local stack (NFR-08): `docker compose up --build` starts Postgres, applies
-# migrations, then starts the API on http://localhost:8080 and a worker that
-# rolls up usage and delivers webhooks.
-# The credentials and the insecure webhook setting below are for local
-# development only.
+# migrations, then starts the API on http://localhost:8080, a worker that
+# rolls up usage, runs simulations and delivers webhooks, and the dashboard
+# on http://localhost:3000.
+# The credentials, the dashboard secret and the insecure webhook setting
+# below are for local development only.
 
 x-metra-env: &metra-env
   METRA_DATABASE_URL: postgres://metra:metra@postgres:5432/metra?sslmode=disable
@@ -65,6 +66,19 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+
+  # The dashboard (FR-UI-01..06). It holds no data of its own: it seals the
+  # pasted API key into its session cookie and proxies to the API (ADR-0012).
+  web:
+    image: metra-web:local
+    build: ./web
+    environment:
+      METRA_API_URL: http://metra:8080
+      METRA_UI_SECRET: local-development-only-ui-secret-change-me
+    ports:
+      - "${METRA_WEB_PORT:-3000}:3000"
+    depends_on:
+      - metra
 
 volumes:
   pgdata:
