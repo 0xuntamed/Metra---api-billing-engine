@@ -91,7 +91,7 @@ export function HealthView({ range }: { range: string }) {
         <Stat
           label="Ingest rate"
           value={share ? `${compact(share.received / r.minutes)}/min` : "—"}
-          note={share ? `${share.received.toLocaleString("en")} events received` : undefined}
+          note={share ? `Average over the range · ${share.received.toLocaleString("en")} events received` : undefined}
         />
         <Stat label="Dedup rate" value={share ? percent(share.dedup) : "—"} note="Duplicates of events already stored" />
         <Stat label="Late-event rate" value={share ? percent(share.late) : "—"} note="Accepted for a month that had ended" />
@@ -144,7 +144,7 @@ export function HealthView({ range }: { range: string }) {
         </div>
       </Card>
 
-      <div className="mt-4 grid items-start gap-4 lg:grid-cols-2">
+      <div className="mt-4 grid items-start gap-4 xl:grid-cols-2">
         <Card title="Rollups">
           <ErrorNote error={pipeline.error} />
           {!pipeline.data ? (

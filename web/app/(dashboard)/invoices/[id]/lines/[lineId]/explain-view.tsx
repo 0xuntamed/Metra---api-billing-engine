@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { Badge, Card, ErrorNote, linkClass, Muted, PageTitle, secondaryButtonClass, Table } from "@/components/ui";
 import { useApi } from "@/components/use-api";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { dateTime } from "@/lib/format";
 import { formatDecimal, formatMinor } from "@/lib/money";
 import type { Explain, ExplainEvent, Invoice } from "@/lib/types";
@@ -25,7 +25,18 @@ export function ExplainView({ invoiceId, lineId }: { invoiceId: string; lineId: 
     return (
       <>
         <PageTitle>Explain a line</PageTitle>
-        {error ? <ErrorNote error={error} /> : <Muted>Loading…</Muted>}
+        {error instanceof ApiError && error.status === 404 ? (
+          <Muted>
+            This line is no longer on the invoice: a draft gets new lines each time it is recomputed, and again when it is finalized.{" "}
+            <Link className={linkClass} href={`/invoices/${invoiceId}`}>
+              Open the invoice
+            </Link>
+          </Muted>
+        ) : error ? (
+          <ErrorNote error={error} />
+        ) : (
+          <Muted>Loading…</Muted>
+        )}
       </>
     );
   }
@@ -77,7 +88,7 @@ export function ExplainView({ invoiceId, lineId }: { invoiceId: string; lineId: 
                     <div className="font-medium">{s.name}</div>
                     <div className="text-zinc-500">{s.detail}</div>
                   </div>
-                  <span className="num shrink-0 font-medium">{s.value}</span>
+                  <span className="num shrink-0 font-medium">{formatDecimal(s.value)}</span>
                 </li>
               ))}
             </ol>

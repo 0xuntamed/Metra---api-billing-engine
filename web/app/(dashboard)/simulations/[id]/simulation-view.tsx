@@ -143,7 +143,7 @@ function DiffChart({ results, currency }: { results: SimulationResult[]; currenc
             <CartesianGrid horizontal={false} stroke={color.grid} />
             {/* Axis numbers are only a guide; exact amounts are in the
                 tooltip and the table, formatted from integer minor units. */}
-            <XAxis type="number" {...axisProps} tickFormatter={(v: number) => v.toLocaleString("en")} />
+            <XAxis type="number" {...axisProps} tickFormatter={(v: number) => v.toLocaleString("en").replace("-", "−")} />
             <YAxis type="category" dataKey="customer" {...axisProps} width={110} tick={{ fill: color.axis, fontSize: 11, fontFamily: "var(--font-mono)" }} />
             <ReferenceLine x={0} stroke={color.axis} />
             <Tooltip
