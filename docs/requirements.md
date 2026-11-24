@@ -2,7 +2,7 @@
 
 **Document type:** Requirements and design specification
 **Audience:** The developer (Bilal) and Claude Code
-**Status:** v1.2 — Phase 4 decisions folded in (see section 18)
+**Status:** v1.3 — Phase 5 decisions folded in (see section 18)
 **Working name:** Metra (change it at any time)
 
 ---
@@ -409,6 +409,8 @@ The content hash proves "same input, same invoice" (section 1), so it must cover
 | FR-SIM-02 | It re-rates the real events of that period under the candidate plan. It **writes nothing** to the invoice tables. |
 | FR-SIM-03 | The result shows, per customer: current total, simulated total, and the difference. It also shows the total revenue change. |
 | FR-SIM-04 | The simulator uses the **same rating library** as real invoices. There is no second implementation. |
+| FR-SIM-05 | *(Added in v1.3.)* A simulation runs **asynchronously**: `POST` answers `202` with a `queued` simulation, and a worker runs it. Its cutoff is fixed when it starts (TL-4), and all its results are stored at once. The candidate may be a draft or published version; the period must not be in the future; at most 1,000 listed customers. See ADR-0011. |
+| FR-SIM-06 | *(Added in v1.3.)* "Current" is the **finalized invoice's total** where the period is finalized, with the candidate priced at that invoice's cutoff. Otherwise both sides are priced at the simulation's cutoff. Adjustments for earlier periods are left out of both. Simulating the version a customer has gives a difference of exactly zero. |
 
 ### 7.9 Webhooks (`WHK`) — Phase 4
 
@@ -438,6 +440,7 @@ The content hash proves "same input, same invoice" (section 1), so it must cover
 | FR-UI-04 | **Explain view:** click a line, see the steps and the events (FR-EXP-01, FR-EXP-02). |
 | FR-UI-05 | **Simulator view:** pick a candidate plan, see the revenue change per customer. |
 | FR-UI-06 | **Health view:** ingest rate, dedup rate, late-event rate, reconciliation status. |
+| FR-UI-07 | *(Added in v1.3.)* The browser never holds an API key. The dashboard's server seals the key into an encrypted `httpOnly` session cookie and forwards only an allowlist of API calls. Money is formatted from integer minor units; the browser never prices. See ADR-0012. |
 
 ---
 
@@ -611,15 +614,16 @@ These are checked by tests and by a background **reconciliation job**.
 
 ## 11. API overview
 
-Base path: `/v1`. Auth: `Authorization: Bearer <api_key>`. Format: JSON. Errors use a standard shape: `{ "error": { "code": "...", "message": "...", "details": {} } }`.
+Base path: `/v1`. Auth: `Authorization: Bearer <api_key>`. Format: JSON. Errors use a standard shape: `{ "error": { "code": "...", "message": "...", "details": {} } }`. Invalid input is `400` with code `invalid_request` and `details.field` naming the field. Lists are paged with `limit` and an opaque `cursor`; a page returns `next_cursor`, `null` on the last page.
 
 | Area | Method and path | Purpose |
 |---|---|---|
 | Events | `POST /events` | Ingest a batch. |
 | Events | `GET /events?customer_id=&from=&to=` | List events (paged). |
-| Customers | `POST /customers`, `GET /customers/{id}` | Manage customers. |
+| Customers | `POST /customers`, `GET /customers`, `GET /customers/{id}` | Manage and list customers. |
 | Meters | `POST /meters`, `GET /meters` | Manage meters. |
-| Plans | `POST /plans`, `POST /plans/{id}/versions`, `POST /plans/{id}/versions/{v}/publish` | Manage plans. |
+| Plans | `POST /plans`, `GET /plans`, `GET /plans/{id}`, `POST /plans/{id}/versions`, `GET /plans/{id}/versions/{v}`, `POST /plans/{id}/versions/{v}/publish` | Manage and list plans. |
+| Plans | `POST /price-preview` | Price draft components against sample usage, with the rating library. Stores nothing. |
 | Subscriptions | `POST /subscriptions` | Assign a plan version to a customer. |
 | Usage | `GET /customers/{id}/usage?meter=&from=&to=&granularity=` | Rollup-based usage. |
 | Invoices | `POST /invoices/draft` | Create or refresh a draft. |
@@ -627,9 +631,10 @@ Base path: `/v1`. Auth: `Authorization: Bearer <api_key>`. Format: JSON. Errors 
 | Invoices | `POST /invoices/{id}/void` | Void. |
 | Invoices | `GET /invoices/{id}`, `/pdf`, `/json` | Read and export. |
 | Explain | `GET /invoices/{id}/lines/{line_id}/explain` | Steps and events. |
-| Simulator | `POST /simulations`, `GET /simulations/{id}` | Run and read a simulation. |
+| Simulator | `POST /simulations`, `GET /simulations`, `GET /simulations/{id}` | Queue (`202`), list, and read a simulation with its per-customer results (paged). |
 | Entitlements | `GET /customers/{id}/entitlements/{meter}` | Used, limits, and remaining this month. |
 | Webhooks | `POST /webhooks/endpoints`, `GET /webhooks/endpoints`, `POST /webhooks/endpoints/{id}/disable` | Manage webhook endpoints. The signing secret is returned once. |
+| Health | `GET /stats/ingest?granularity=&from=&to=`, `GET /stats/pipeline` | Ingest outcomes over time; rollup lag per meter and recent reconciliation checks. |
 
 **Example: ingest request**
 
@@ -703,7 +708,9 @@ POST /v1/events
 ```
 metra/
 ├─ cmd/
-│  └─ metra/                 # main binary (api + workers, flags select roles)
+│  ├─ metra/                 # main binary (api + workers, flags select roles)
+│  ├─ metrabench/            # load tests and benchmarks
+│  └─ metrademo/             # the docs/demo.md script
 ├─ internal/
 │  ├─ auth/                  # api keys, tenant context
 │  ├─ ingest/                # event validation, dedup, append
@@ -714,18 +721,21 @@ metra/
 │  ├─ invoice/               # draft, finalize, void, canonical JSON, hash
 │  ├─ explain/               # line steps + lineage queries
 │  ├─ simulate/              # replay under candidate plan
+│  ├─ health/                # health view reads: ingest stats, lag, reconciliation
+│  ├─ demo/                  # the demo script, shared by metrademo and its test
 │  ├─ outbox/                # outbox writer + webhook worker
 │  ├─ limit/                 # limits, entitlements, threshold alerts
 │  ├─ httpapi/               # handlers, middleware, error shape
 │  └─ platform/              # config, db, logging, metrics
 ├─ migrations/               # SQL migrations
-├─ web/                      # Next.js dashboard
+├─ web/                      # Next.js dashboard and its API proxy
 ├─ testdata/
 │  ├─ golden/                # golden invoices (JSON)
 │  └─ scenarios/             # event + plan fixtures
 ├─ docs/
 │  ├─ requirements.md        # this file
 │  ├─ decisions/             # ADRs
+│  ├─ demo.md
 │  └─ benchmarks.md
 ├─ docker-compose.yml
 ├─ Makefile
@@ -920,3 +930,14 @@ This extension is optional. It must not delay the core engine.
 | 3 | Voiding an invoice that a later invoice adjusts, then replacing it, would bill late events twice. | Void answers `409 has_adjustments` until the adjusting invoice is voided. | FR-INV-05, ADR-0009 |
 | 4 | Where limits live, and for which meters, was open. | Limits are part of a plan version, per `count`, `sum` or `max` meter, per calendar month, never enforced. | FR-LIM-01, 02, ADR-0010 |
 | 5 | Tenant-supplied webhook URLs could reach private networks. | `https` only, connect-time address check, no redirects. | FR-WHK-05, ADR-0010 |
+
+### v1.3 — Phase 5 decisions
+
+| # | Issue | Resolution | Where |
+|---|---|---|---|
+| 1 | Re-rating every customer could outlast an HTTP request. | Simulations are queued and run by the worker, with a lease, a fixed cutoff and results stored at once. | FR-SIM-05, ADR-0011 |
+| 2 | "Current total" was undefined for months already finalized. | The finalized invoice's total, compared at that invoice's cutoff. | FR-SIM-06, ADR-0011 |
+| 3 | A live price preview in the browser would be a second rating implementation. | `POST /v1/price-preview` prices with the rating library on the server. | FR-UI-02, section 11, ADR-0011 |
+| 4 | The dashboard needs a key to call the API, and keys in browser JavaScript can be stolen. | The dashboard's server seals the key into an encrypted `httpOnly` cookie and proxies an allowlist of calls. | FR-UI-07, ADR-0012 |
+| 5 | Counting ingest outcomes in the ingest transaction would make concurrent ingests wait on shared rows. | Counted in memory per process, flushed every 5 s with additive upserts. Reconciliation outcomes are recorded at finalize. | FR-UI-06, ADR-0012 |
+| 6 | The dashboard needed list endpoints and health reads. | `GET /customers`, `GET /plans`, `GET /simulations`, `GET /stats/*`. Validation errors are `400 invalid_request`. | Section 11 |
