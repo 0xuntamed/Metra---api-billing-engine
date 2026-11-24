@@ -105,7 +105,7 @@ Open http://localhost:3000 and paste the same API key. The dashboard keeps it in
 | Draft | **Invoices**: the three drafts, and each one's lines. |
 | Explain | Click the tokens line on Acme's invoice: the steps, the check, and the events. |
 | Simulate | **Simulations**: the run, with each customer's change. |
-| Finalize | Acme's invoice, now finalized, with its PDF. **Health**: the reconciliation check from finalizing. |
+| Finalize | Acme's invoice, now finalized, with its PDF. **Health**: the reconciliation check from finalizing. The late-event rate is 100 %: every demo event belongs to last month, which had ended when it arrived. |
 
 The demo prints dashboard links to the simulation, the finalized invoice, and its explained line. Pass `-dashboard ""` to leave them out.
 
