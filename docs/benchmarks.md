@@ -117,4 +117,11 @@ go run ./cmd/metrabench entitlements -key "$KEY" -workers 4 -duration 30s
 ```bash
 docker run -d --name metra-bench-pg -e POSTGRES_USER=metra -e POSTGRES_PASSWORD=metra -e POSTGRES_DB=bench -p 127.0.0.1:15432:5432 postgres:16-alpine
 go run ./cmd/metrabench aggregate -database-url "postgres://metra:metra@127.0.0.1:15432/bench?sslmode=disable"
+go run ./cmd/metrabench draft -database-url "postgres://metra:metra@127.0.0.1:15432/bench?sslmode=disable" -reuse
+```
+
+From Phase 6, benchmarks run on the stack in `docker-compose.bench.yml`: Postgres with production-like settings (synchronous commit still on), a larger API connection pool, and Postgres published on `127.0.0.1:15432` for the database benchmarks. Every `metrabench` mode takes `-json FILE` to save its results with the client machine's details.
+
+```bash
+docker compose -p metrabench -f docker-compose.yml -f docker-compose.bench.yml up --build -d
 ```

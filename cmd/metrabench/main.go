@@ -13,6 +13,12 @@
 //	    Seeds one customer with N events in one month and times every meter
 //	    aggregation over them (NFR-03 early check). Use a throwaway database:
 //	    it creates a tenant and writes straight into the events table.
+//
+//	metrabench draft -database-url postgres://... [-events 10000000] [-reuse]
+//	    Seeds as aggregate does, then times a whole draft invoice for the
+//	    customer (NFR-03) and pricing under a version with every meter.
+//
+// Every mode takes -json FILE to also write its results as JSON.
 package main
 
 import (
@@ -34,10 +40,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/untamedbilal/metra/internal/auth"
 	"github.com/untamedbilal/metra/internal/ingest"
 	"github.com/untamedbilal/metra/internal/meter"
-	"github.com/untamedbilal/metra/internal/platform/db"
 )
 
 func main() {
@@ -52,8 +56,10 @@ func main() {
 		err = runEntitlements(ctx, os.Args[2:])
 	case len(os.Args) > 1 && os.Args[1] == "aggregate":
 		err = runAggregate(ctx, os.Args[2:])
+	case len(os.Args) > 1 && os.Args[1] == "draft":
+		err = runDraft(ctx, os.Args[2:])
 	default:
-		err = errors.New("usage: metrabench ingest|entitlements|aggregate [flags]")
+		err = errors.New("usage: metrabench ingest|entitlements|aggregate|draft [flags]")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "metrabench:", err)
@@ -69,6 +75,7 @@ func runIngest(ctx context.Context, args []string) error {
 	batchSize := fs.Int("batch", 100, "events per request")
 	duration := fs.Duration("duration", 30*time.Second, "test length")
 	customers := fs.Int("customers", 100, "distinct customer IDs")
+	jsonOut := jsonFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -127,7 +134,12 @@ func runIngest(ctx context.Context, args []string) error {
 	if other.Load() > 0 || failures.Load() > 0 {
 		return errors.New("some events were not accepted; results are not valid")
 	}
-	return nil
+	return writeReport(*jsonOut, "ingest", start,
+		map[string]any{"workers": *workers, "batch": *batchSize, "duration_s": duration.Seconds(), "customers": *customers},
+		map[string]any{
+			"requests": len(latencies), "accepted": accepted.Load(),
+			"events_per_s": float64(accepted.Load()) / elapsed.Seconds(), "batch_latency": stats(latencies),
+		})
 }
 
 func ingestBody(run int64, worker, seq, n, customers int, rng *rand.Rand) []byte {
@@ -198,6 +210,7 @@ func runEntitlements(ctx context.Context, args []string) error {
 	workers := fs.Int("workers", 4, "concurrent clients")
 	duration := fs.Duration("duration", 30*time.Second, "test length")
 	customers := fs.Int("customers", 100, "distinct customer IDs, as for ingest")
+	jsonOut := jsonFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -262,7 +275,12 @@ func runEntitlements(ctx context.Context, args []string) error {
 	if failures.Load() > 0 {
 		return errors.New("some requests failed; results are not valid")
 	}
-	return nil
+	return writeReport(*jsonOut, "entitlements", start,
+		map[string]any{"workers": *workers, "duration_s": duration.Seconds(), "customers": *customers},
+		map[string]any{
+			"requests": len(latencies), "requests_per_s": float64(len(latencies)) / elapsed.Seconds(),
+			"latency": stats(latencies),
+		})
 }
 
 // call sends one request and returns the status and body.
@@ -290,122 +308,88 @@ func pct(sorted []time.Duration, p int) time.Duration {
 	return sorted[max(i, 0)].Round(100 * time.Microsecond)
 }
 
-// The aggregate benchmark seeds October 2026, a month with a partition.
-var benchMonth = time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-
 func runAggregate(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("aggregate", flag.ContinueOnError)
-	dbURL := fs.String("database-url", os.Getenv("METRA_DATABASE_URL"), "throwaway Postgres (or METRA_DATABASE_URL)")
-	n := fs.Int("events", 10_000_000, "events for the measured customer")
-	noise := fs.Int("noise", 1_000_000, "events for 100 other customers in the same month")
-	runs := fs.Int("runs", 3, "timed runs per aggregation")
-	reuse := fs.Bool("reuse", false, "time the events seeded by an earlier run instead of seeding")
+	f := newSeedFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-
-	pool, err := db.Open(ctx, *dbURL)
+	pool, tenantID, err := openSeeded(ctx, f)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
-	if _, err := db.Migrate(ctx, pool); err != nil {
-		return err
-	}
-	month := ingest.MonthOf(benchMonth)
-	if _, err := ingest.EnsurePartitions(ctx, pool, month, month); err != nil {
-		return err
-	}
-	meters := meter.NewService(pool)
-	w := meter.Window{CustomerExternalID: "cus_big", From: benchMonth, To: benchMonth.AddDate(0, 1, 0)}
-
-	var tenantID uuid.UUID
-	if *reuse {
-		if err := pool.QueryRow(ctx, `SELECT id FROM tenants WHERE name = 'bench' ORDER BY created_at DESC LIMIT 1`).Scan(&tenantID); err != nil {
-			return fmt.Errorf("no earlier seed to reuse: %w", err)
-		}
-		return timeAggregations(ctx, meters, tenantID, w, *runs)
-	}
-	tenant, _, err := auth.NewService(pool).CreateTenant(ctx, "bench", "USD")
+	started := time.Now()
+	w := meter.Window{CustomerExternalID: benchCustomer, From: benchMonth, To: benchMonth.AddDate(0, 1, 0)}
+	results, err := timeAggregations(ctx, meter.NewService(pool), tenantID, w, *f.runs)
 	if err != nil {
 		return err
 	}
-	tenantID = tenant.ID
-
-	// Seed with generate_series on the server: far faster than the API, and
-	// the API path is measured by the ingest benchmark. Events spread evenly
-	// over the month; properties look like LLM usage.
-	monthMicros := benchMonth.AddDate(0, 1, 0).Sub(benchMonth).Microseconds()
-	seed := func(label string, count, customers int) error {
-		const chunk = 1_000_000
-		for done := 0; done < count; done += chunk {
-			size := min(chunk, count-done)
-			_, err := pool.Exec(ctx, `
-				INSERT INTO events (id, tenant_id, event_id, customer_external_id, event_type,
-				                    occurred_at, properties, payload_hash)
-				SELECT gen_random_uuid(), $1, 'bench-' || $2::text || '-' || g,
-				       CASE WHEN $3::int = 1 THEN 'cus_big' ELSE 'cus_' || (g % $3::int) END,
-				       'llm.completion',
-				       $4::timestamptz + (g * ($5::bigint / $6::bigint)) * interval '1 microsecond',
-				       jsonb_build_object(
-				           'model', CASE WHEN g % 3 = 0 THEN 'small' ELSE 'large' END,
-				           'tokens', (g % 4000) + 1,
-				           'user', 'u' || (g % 5000)),
-				       '\x0000000000000000000000000000000000000000000000000000000000000000'::bytea
-				FROM generate_series($7::bigint, $7::bigint + $8::bigint - 1) AS g`,
-				tenant.ID, label, customers, benchMonth, monthMicros, count, done, size)
-			if err != nil {
-				return fmt.Errorf("seed: %w", err)
-			}
-			fmt.Fprintf(os.Stderr, "seeded %s %d/%d\n", label, done+size, count)
-		}
-		return nil
-	}
-	start := time.Now()
-	if err := seed("big", *n, 1); err != nil {
-		return err
-	}
-	if err := seed("noise", *noise, 100); err != nil {
-		return err
-	}
-	if _, err := pool.Exec(ctx, `ANALYZE events`); err != nil {
-		return err
-	}
-	fmt.Printf("seeded %d + %d noise events in %s\n", *n, *noise, time.Since(start).Round(time.Second))
-	return timeAggregations(ctx, meters, tenantID, w, *runs)
+	return writeReport(*f.jsonOut, "aggregate", started, f.params(), results)
 }
 
-// timeAggregations times every aggregation type over w. Meters are created
-// on the first run and reused after.
-func timeAggregations(ctx context.Context, meters *meter.Service, tenantID uuid.UUID, w meter.Window, runs int) error {
-	for _, d := range []meter.Definition{
-		{Key: "calls", Aggregation: meter.Count},
-		{Key: "calls-large", Aggregation: meter.Count, Filters: json.RawMessage(`{"model":"large"}`)},
-		{Key: "tokens", Aggregation: meter.Sum, ValueProperty: "tokens"},
-		{Key: "tokens-large", Aggregation: meter.Sum, ValueProperty: "tokens", Filters: json.RawMessage(`{"model":"large"}`)},
-		{Key: "peak", Aggregation: meter.Max, ValueProperty: "tokens"},
-		{Key: "users", Aggregation: meter.UniqueCount, ValueProperty: "user"},
-	} {
+// benchMeters are the meters the database benchmarks time, one per
+// aggregation, with and without a filter.
+var benchMeters = []meter.Definition{
+	{Key: "calls", Aggregation: meter.Count},
+	{Key: "calls-large", Aggregation: meter.Count, Filters: json.RawMessage(`{"model":"large"}`)},
+	{Key: "tokens", Aggregation: meter.Sum, ValueProperty: "tokens"},
+	{Key: "tokens-large", Aggregation: meter.Sum, ValueProperty: "tokens", Filters: json.RawMessage(`{"model":"large"}`)},
+	{Key: "peak", Aggregation: meter.Max, ValueProperty: "tokens"},
+	{Key: "users", Aggregation: meter.UniqueCount, ValueProperty: "user"},
+}
+
+// ensureMeters creates the benchmark meters, or reads them if an earlier run
+// created them.
+func ensureMeters(ctx context.Context, meters *meter.Service, tenantID uuid.UUID) ([]meter.Meter, error) {
+	out := make([]meter.Meter, 0, len(benchMeters))
+	for _, d := range benchMeters {
 		d.EventType = "llm.completion"
 		m, err := meters.Create(ctx, tenantID, d)
 		if errors.Is(err, meter.ErrExists) {
 			m, err = meters.Get(ctx, tenantID, d.Key)
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+type aggregateResult struct {
+	Meter       string  `json:"meter"`
+	Aggregation string  `json:"aggregation"`
+	Matched     int64   `json:"matched"`
+	Value       string  `json:"value"`
+	MinMS       float64 `json:"min_ms"`
+	MedianMS    float64 `json:"median_ms"`
+}
+
+// timeAggregations times every aggregation type over w.
+func timeAggregations(ctx context.Context, meters *meter.Service, tenantID uuid.UUID, w meter.Window, runs int) ([]aggregateResult, error) {
+	ms, err := ensureMeters(ctx, meters, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var results []aggregateResult
+	for _, m := range ms {
 		var times []time.Duration
 		var u meter.Usage
 		for range runs {
 			t0 := time.Now()
 			if u, err = meters.Aggregate(ctx, tenantID, m, w); err != nil {
-				return err
+				return nil, err
 			}
 			times = append(times, time.Since(t0))
 		}
 		slices.Sort(times)
 		fmt.Printf("%-13s %-12s matched=%-9d value=%-14s min=%s median=%s\n",
-			d.Key, d.Aggregation, u.Matched, u.Value, times[0].Round(time.Millisecond), times[len(times)/2].Round(time.Millisecond))
+			m.Key, m.Aggregation, u.Matched, u.Value, times[0].Round(time.Millisecond), times[len(times)/2].Round(time.Millisecond))
+		results = append(results, aggregateResult{
+			Meter: m.Key, Aggregation: string(m.Aggregation), Matched: u.Matched, Value: u.Value.String(),
+			MinMS: msOf(times[0]), MedianMS: msOf(times[len(times)/2]),
+		})
 	}
-	return nil
+	return results, nil
 }

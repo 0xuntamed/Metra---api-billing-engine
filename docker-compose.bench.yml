@@ -1,0 +1,74 @@
+# Benchmark settings (Phase 6): a Compose override that runs Postgres with
+# production-like settings instead of the defaults, and gives the API a
+# larger connection pool. Run it as its own project, so the benchmark data
+# stays apart from the local stack:
+#
+#   docker compose -p metrabench -f docker-compose.yml -f docker-compose.bench.yml up --build -d
+#
+# If the local stack is running, stop it or pick other host ports with
+# METRA_HTTP_PORT and METRA_WEB_PORT. `down -v` removes the benchmark data.
+#
+# Memory settings default to a machine with about 8 GB for Postgres (the
+# laptop's Docker VM). On a bigger machine, set PG_SHARED_BUFFERS to about
+# a quarter of its RAM and PG_EFFECTIVE_CACHE_SIZE to about three quarters.
+# synchronous_commit stays on: an accepted event must survive a crash
+# (NFR-04), so the benchmarks measure with it on.
+#
+# Postgres is published on 127.0.0.1:${METRA_BENCH_PG_PORT:-15432} for the
+# database benchmarks (metrabench aggregate and draft). The credentials are
+# for local benchmarking only.
+
+x-bench-db: &bench-db
+  METRA_DATABASE_URL: postgres://metra:metra@postgres:5432/metra?sslmode=disable&pool_max_conns=${METRA_BENCH_POOL:-32}
+
+services:
+  postgres:
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-2GB}
+      - -c
+      - effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-5GB}
+      - -c
+      - work_mem=${PG_WORK_MEM:-32MB}
+      - -c
+      - maintenance_work_mem=512MB
+      - -c
+      - max_connections=200
+      - -c
+      - max_worker_processes=16
+      - -c
+      - max_parallel_workers=12
+      # ADR-0005: more parallel workers per query for meter aggregation.
+      - -c
+      - max_parallel_workers_per_gather=6
+      - -c
+      - max_wal_size=8GB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - wal_compression=on
+      # NVMe or SSD storage.
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - synchronous_commit=on
+    shm_size: 1gb
+    ports:
+      - "127.0.0.1:${METRA_BENCH_PG_PORT:-15432}:5432"
+
+  migrate:
+    environment:
+      <<: *bench-db
+
+  metra:
+    environment:
+      <<: *bench-db
+      METRA_LOG_LEVEL: warn
+
+  worker:
+    environment:
+      <<: *bench-db
+      METRA_LOG_LEVEL: warn
